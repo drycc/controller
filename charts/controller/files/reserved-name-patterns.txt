@@ -3,7 +3,7 @@
 ^cert-manager$
 ^default$
 ^drycc(?:-[\w-]+)?$
-^istio(?:-[\w-]+)?$
+^envoy-gateway(?:-[\w-]+)?$
 ^kube(?:-[\w-]+)?$
 ^longhorn-system$
 ^metallb$

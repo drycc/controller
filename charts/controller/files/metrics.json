@@ -431,36 +431,45 @@
     "namespace",
     "persistentvolumeclaim"
   ],
-  "istio_requests_total": [
-    "source_workload_namespace",
-    "reporter",
-    "destination_service",
-    "response_code",
-    "connection_security_policy",
-    "source_workload"
+  "envoy_http_downstream_rq_total": [
+    "namespace",
+    "pod",
+    "envoy_http_conn_manager_prefix"
   ],
-  "istio_request_duration_milliseconds_bucket": [
-    "source_workload_namespace",
-    "reporter",
-    "destination_service",
-    "connection_security_policy",
-    "source_workload",
+  "envoy_http_downstream_rq_time_bucket": [
+    "namespace",
+    "pod",
+    "envoy_http_conn_manager_prefix",
     "le"
   ],
-  "istio_request_bytes_bucket": [
-    "source_workload_namespace",
-    "reporter",
-    "destination_service",
-    "connection_security_policy",
-    "source_workload",
-    "le"
+  "envoy_http_downstream_cx_rx_bytes_total": [
+    "namespace",
+    "pod",
+    "envoy_http_conn_manager_prefix"
   ],
-  "istio_response_bytes_bucket": [
-    "source_workload_namespace",
-    "reporter",
-    "destination_service",
-    "connection_security_policy",
-    "source_workload",
-    "le"
+  "envoy_http_downstream_cx_tx_bytes_total": [
+    "namespace",
+    "pod",
+    "envoy_http_conn_manager_prefix"
+  ],
+  "envoy_tcp_downstream_cx_rx_bytes_total": [
+    "namespace",
+    "pod",
+    "envoy_tcp_prefix"
+  ],
+  "envoy_tcp_downstream_cx_tx_bytes_total": [
+    "namespace",
+    "pod",
+    "envoy_tcp_prefix"
+  ],
+  "envoy_udp_downstream_sess_rx_bytes": [
+    "namespace",
+    "pod",
+    "envoy_udp_prefix"
+  ],
+  "envoy_udp_downstream_sess_tx_bytes": [
+    "namespace",
+    "pod",
+    "envoy_udp_prefix"
   ]
 }
