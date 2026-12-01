@@ -187,6 +187,12 @@ class HTTPRouteTest(TestCase):
 class TCPRouteTest(TestCase):
     """Tests scheduler gateway calls"""
 
+    def test_tcp_route_uses_ga_v1(self):
+        manifest = self.scheduler.tcproutes.manifest(
+            "test-tcp-route", "test-tcp-route", parent_refs={}, rules={})
+        self.assertEqual(manifest["apiVersion"], "gateway.networking.k8s.io/v1")
+        self.assertEqual(manifest["kind"], "TCPRoute")
+
     def create_tcp_route(self, name="test-tcp-route"):
         self.scheduler.ns.create(name)
         return self.scheduler.tcproutes.create(
@@ -235,6 +241,12 @@ class TCPRouteTest(TestCase):
 
 class UDPRouteTest(TestCase):
     """Tests scheduler gateway calls"""
+
+    def test_udp_route_uses_ga_v1(self):
+        manifest = self.scheduler.udproutes.manifest(
+            "test-udp-route", "test-udp-route", parent_refs={}, rules={})
+        self.assertEqual(manifest["apiVersion"], "gateway.networking.k8s.io/v1")
+        self.assertEqual(manifest["kind"], "UDPRoute")
 
     def create_udp_route(self, name="test-udp-route"):
         self.scheduler.ns.create(name)

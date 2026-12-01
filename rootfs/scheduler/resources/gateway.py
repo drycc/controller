@@ -212,12 +212,12 @@ class Route(Resource):
 
 class TCPRoute(Route):
     kind = "TCPRoute"
-    api_version = 'gateway.networking.k8s.io/v1alpha2'
+    api_version = 'gateway.networking.k8s.io/v1'
 
 
 class UDPRoute(Route):
     kind = "UDPRoute"
-    api_version = 'gateway.networking.k8s.io/v1alpha2'
+    api_version = 'gateway.networking.k8s.io/v1'
 
 
 class HTTPRoute(Route):
