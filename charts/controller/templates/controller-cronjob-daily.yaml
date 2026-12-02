@@ -45,7 +45,6 @@ spec:
             - -c
             - python -u /workspace/manage.py clearsocial
             {{- end }}
-            {{- include "controller.envs" . | indent 12 }}
             {{- include "controller-job.envs" . | indent 12 }}
             volumeMounts:
             - name: controller-config
@@ -63,7 +62,6 @@ spec:
               - -c
               - python /workspace/manage.py load_db_state_to_k8s
             {{- end }}
-            {{- include "controller.envs" . | indent 12 }}
             {{- include "controller-job.envs" . | indent 12 }}
             volumeMounts:
             - name: controller-config

@@ -47,7 +47,6 @@ spec:
             - -c
             - python -u /workspace/manage.py upload_network_usage
             {{- end }}
-            {{- include "controller.envs" . | indent 12 }}
             {{- include "controller-job.envs" . | indent 12 }}
             volumeMounts:
             - name: controller-config
@@ -65,7 +64,6 @@ spec:
             - -c
             - python -u /workspace/manage.py upload_gateway_usage
             {{- end }}
-            {{- include "controller.envs" . | indent 12 }}
             {{- include "controller-job.envs" . | indent 12 }}
             volumeMounts:
             - name: controller-config
@@ -83,7 +81,6 @@ spec:
               - -c
               - python -u /workspace/manage.py upload_app_usage
             {{- end }}
-            {{- include "controller.envs" . | indent 12 }}
             {{- include "controller-job.envs" . | indent 12 }}
             volumeMounts:
             - name: controller-config
@@ -101,7 +98,6 @@ spec:
             - -c
             - python -u /workspace/manage.py upload_volume_usage
             {{- end }}
-            {{- include "controller.envs" . | indent 12 }}
             {{- include "controller-job.envs" . | indent 12 }}
             volumeMounts:
             - name: controller-config
