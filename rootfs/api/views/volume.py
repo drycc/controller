@@ -24,16 +24,14 @@ class AppVolumesViewSet(AppFilterViewSet):
         return volume
 
     def expand(self, request, **kwargs):
-        size, volume = request.data['size'], self.get_object()
-        if volume.type == "csi":
-            from api import utils
-            if utils.unit_to_bytes(request.data['size']) < utils.unit_to_bytes(volume.size):
-                raise DryccException('Shrink volume is not supported.')
-            volume.size = size
-            volume.save()
-            serializer = self.get_serializer(volume, many=False)
-            return Response(serializer.data)
-        raise DryccException(f'{volume.type} volume is not support expand.')
+        volume = self.get_object()
+        if 'size' not in request.data:
+            raise DryccException("size is a required field")
+        serializer = self.get_serializer(volume, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        volume.expand(serializer.validated_data['size'])
+        serializer = self.get_serializer(volume, many=False)
+        return Response(serializer.data)
 
     def destroy(self, request, **kwargs):
         volume = self.get_object()

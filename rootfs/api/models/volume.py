@@ -59,6 +59,14 @@ class Volume(UuidAuditedModel):
         # Delete from DB
         return super(Volume, self).delete(*args, **kwargs)
 
+    def expand(self, size):
+        if self.type != "csi":
+            raise DryccException(f'{self.type} volume is not support expand.')
+        if unit_to_bytes(size) < unit_to_bytes(self.size):
+            raise DryccException('Shrink volume is not supported.')
+        self.size = size
+        self.save()
+
     def log(self, message, level=logging.INFO):
         """Logs a message in the context of this service.
 

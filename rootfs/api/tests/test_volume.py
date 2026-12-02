@@ -137,6 +137,22 @@ class VolumeTest(DryccTransactionTestCase):
         expected = [res['name'] for res in response.data['results']]
         self.assertEqual(sorted([_['name'] for _ in data]), sorted(expected))
 
+    def test_volume_expand_size_validation(self, mock_requests):
+        response = self.client.post(
+            '/v2/apps/{}/volumes'.format(self.app_id),
+            data={'name': 'myvolume', 'size': '500G'},
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        url = '/v2/apps/{}/volumes/myvolume'.format(self.app_id)
+
+        for size in ('16385G', 'invalid', 1024, None):
+            data = {} if size is None else {'size': size}
+            with self.subTest(size=size):
+                response = self.client.patch(url, data)
+                self.assertEqual(response.status_code, 400, response.data)
+                response = self.client.get(url)
+                self.assertEqual(response.data['size'], '500G')
+
     def test_volume_expand(self, mock_requests):
         """
         Test that volume is delete for a new app and that
