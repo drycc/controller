@@ -1,6 +1,7 @@
 from django.core.exceptions import ValidationError
 from django.http import Http404
 import logging
+import requests
 from rest_framework.exceptions import (
     APIException, NotFound, ValidationError as DRFValidationError, status)
 from rest_framework.response import Response
@@ -63,7 +64,9 @@ def _translate_kubernetes_exception(exc):
     if not isinstance(exc, KubeException):
         return exc
     if not isinstance(exc, KubeHTTPException):
-        return ServiceUnavailable(str(exc))
+        if isinstance(exc.__cause__, requests.exceptions.ConnectionError):
+            return ServiceUnavailable(str(exc))
+        return exc
 
     status_code = exc.response.status_code
     if status_code == status.HTTP_404_NOT_FOUND:
@@ -112,10 +115,10 @@ def custom_exception_handler(exc, context):
             'VALIDATION_ERROR', 'Validation failed', response.data,
             response.status_code).data
     else:
-        code = exc.get_codes()
+        detail = response.data['detail']
+        code = getattr(detail, 'code', None)
         if not isinstance(code, str):
             code = 'ERROR'
         response.data = error_response(
-            code.upper(), str(response.data['detail']),
-            status_code=response.status_code).data
+            code.upper(), str(detail), status_code=response.status_code).data
     return response

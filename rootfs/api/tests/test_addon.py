@@ -7,10 +7,13 @@ Run the tests with "./manage.py test api"
 import copy
 from unittest import mock
 
+import requests
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 
 from api import models
+from api.exceptions import custom_exception_handler
 from api.models.addon import AddonInstance
 from api.tests import DryccTransactionTestCase
 from scheduler import KubeException, KubeHTTPException
@@ -351,8 +354,9 @@ class AddonClassTest(DryccTransactionTestCase):
     @mock.patch('api.views.addon.get_scheduler')
     def test_retrieve_addonclass_connection_failure(self, mock_gs):
         scheduler = _mock_scheduler()
-        scheduler.addonclasses.get = mock.Mock(
-            side_effect=KubeException('Kubernetes connection failed'))
+        error = KubeException('Kubernetes connection failed')
+        error.__cause__ = requests.exceptions.ConnectionError('connection failed')
+        scheduler.addonclasses.get = mock.Mock(side_effect=error)
         mock_gs.return_value = scheduler
 
         response = self.client.get('/v2/addon-classes/valkey')
@@ -360,6 +364,29 @@ class AddonClassTest(DryccTransactionTestCase):
         self.assertEqual(response.status_code, 503, response.data)
         self.assertEqual(
             response.data['error']['message'], 'Kubernetes connection failed')
+
+    @mock.patch('api.views.addon.get_scheduler')
+    def test_retrieve_addonclass_non_connection_error_is_internal(self, mock_gs):
+        scheduler = _mock_scheduler()
+        scheduler.addonclasses.get = mock.Mock(
+            side_effect=KubeException('min replicas needs to be 1 or higher'))
+        mock_gs.return_value = scheduler
+
+        response = self.client.get('/v2/addon-classes/valkey')
+
+        self.assertEqual(response.status_code, 500, response.data)
+        self.assertEqual(response.data['error']['code'], 'INTERNAL_ERROR')
+
+    def test_django_permission_denied_uses_error_envelope(self):
+        response = custom_exception_handler(DjangoPermissionDenied('Access denied'), {})
+
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertEqual(response.data, {
+            'error': {
+                'code': 'PERMISSION_DENIED',
+                'message': 'Access denied',
+            }
+        })
 
     @mock.patch('api.views.addon.get_scheduler')
     def test_retrieve_addonclass_upstream_unavailable(self, mock_gs):
