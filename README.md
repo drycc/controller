@@ -21,12 +21,14 @@ The Controller is the central API server for [Drycc Workflow][workflow]. It is i
 
 # Deployment
 
-## Celery serializer upgrades
+## Celery serializer and task signature upgrades
 
-Before switching workers to JSON-only serialization, stop task producers and drain all legacy
-pickle messages from the broker. For a rolling upgrade, first deploy producers that emit JSON
-while workers still accept pickle, drain the remaining pickle messages, and only then disable
-pickle acceptance. Do not switch directly while legacy pickle messages remain queued.
+This release changes task signatures as well as switching serialization to JSON, so old workers
+cannot safely consume messages from new producers. Apply the `0036_usageoutbox` database migration
+first; it is independent of the code switch. Then stop all task producers, drain both legacy pickle
+messages and tasks using the old signatures from the broker, and deploy workers and producers
+together before resuming the producers. Do not use a producer-first rolling upgrade for this
+release.
 
 # Development
 

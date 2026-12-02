@@ -100,7 +100,8 @@ class ManagerAPI(object):
 
     @property
     def enabled(self):
-        return settings.WORKFLOW_MANAGER_URL is not None
+        manager_url = settings.WORKFLOW_MANAGER_URL
+        return isinstance(manager_url, str) and bool(manager_url.strip())
 
     def send_usage(self, usage: List[Dict[str, str]]):
         manager_url = settings.WORKFLOW_MANAGER_URL

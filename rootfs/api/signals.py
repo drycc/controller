@@ -192,12 +192,16 @@ def gateway_deleted_handle(sender, instance: Gateway, **kwargs):
 def service_changed_handle(
         sender, instance: Service, created=False, update_fields=None, **kwargs):
     if kwargs['signal'] == post_delete:
+        if isinstance(kwargs.get('origin'), App):
+            return
         _refresh_networking_on_commit(instance.app, routes=True, prune_routes=True)
 
 
 @receiver(signal=[post_save, post_delete], sender=Domain)
 def domain_changed_handle(
         sender, instance: Domain, created=False, update_fields=None, **kwargs):
+    if kwargs['signal'] == post_delete and isinstance(kwargs.get('origin'), App):
+        return
     _refresh_networking_on_commit(
         instance.app, certificate=True, gateways=True, routes=True)
 

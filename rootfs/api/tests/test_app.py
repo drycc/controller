@@ -20,6 +20,9 @@ from kombu.exceptions import OperationalError
 
 from api.models.app import App
 from api.models.base import PTYPE_WEB
+from api.models.domain import Domain
+from api.models.gateway import Gateway, Route
+from api.models.service import Service
 from api.models.workspace import Workspace, WorkspaceMember
 from scheduler import KubeException, KubeHTTPException
 
@@ -142,19 +145,30 @@ class AppTest(DryccTestCase):
         response = self.client.delete(url)
         self.assertEqual(response.status_code, 204, response.data)
 
-    def test_app_delete_skips_gateway_dependency_refresh(self, mock_requests):
-        app_id = self.create_app()
-        response = self.client.put(
-            f'/v2/apps/{app_id}/gateways/test-gateway/',
-            {'name': 'test-gateway', 'ports': [{'port': 8000, 'protocol': 'HTTP'}]},
-            format='json',
+    def test_app_delete_skips_all_dependency_networking_refreshes(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        Domain.objects.create(app=app, domain='delete.example.com', ptype=PTYPE_WEB)
+        service = Service.objects.create(
+            app=app, name='backend', ptype=PTYPE_WEB,
+            ports=[{
+                'name': 'tcp-5000', 'port': 5000, 'protocol': 'TCP', 'targetPort': 5000,
+            }],
         )
-        self.assertEqual(response.status_code, 201, response.data)
+        Gateway.objects.create(
+            app=app, name='test-gateway', ports=[{'port': 8000, 'protocol': 'HTTP'}])
+        Route.objects.create(
+            app=app, name='test-route', kind='HTTPRoute',
+            rules=[{'backendRefs': [{
+                'kind': 'Service', 'name': service.name, 'port': 5000, 'weight': 100,
+            }]}],
+        )
 
-        with mock.patch('api.models.tls.TLS.refresh_issuer_to_k8s') as refresh_issuer:
-            response = self.client.delete(f'/v2/apps/{app_id}')
+        with mock.patch.object(App, 'refresh_networking', autospec=True) as refresh:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.delete(f'/v2/apps/{app.id}')
+
         self.assertEqual(response.status_code, 204, response.data)
-        refresh_issuer.assert_not_called()
+        refresh.assert_not_called()
 
     def test_app_name_length(self, mock_requests):
         """

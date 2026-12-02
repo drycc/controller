@@ -6,7 +6,7 @@ from django.contrib.auth import get_user_model
 from api.utils import log_app_message
 from api.exceptions import AlreadyExists
 from api.exceptions import ServiceUnavailable
-from scheduler import KubeException
+from scheduler import KubeException, KubeHTTPException
 from .base import UuidAuditedModel, handle_k8s_upsert_error
 
 
@@ -107,10 +107,13 @@ class TLS(UuidAuditedModel):
                     version = data["metadata"]["resourceVersion"]
                     self.scheduler.certificate.put(
                         namespace, name, hosts=hosts, version=version)
-                else:
+                elif response.status_code == 404:
                     self.log(
                         "certificate {} does not exist".format(namespace), level=logging.INFO)
                     self.scheduler.certificate.create(namespace, name, hosts=hosts)
+                else:
+                    raise KubeHTTPException(
+                        response, 'get Certificate "{}" in Namespace "{}"', name, namespace)
             else:
                 self.log("skip creating certificate, no domain name set", logging.WARNING)
         else:

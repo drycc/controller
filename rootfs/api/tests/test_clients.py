@@ -47,12 +47,14 @@ class ManagerAPITest(SimpleTestCase):
         return_value={},
     )
     @mock.patch('api.clients.cache.get', return_value=None)
-    def test_workspace_status_empty_url_preserves_request_behavior(
+    def test_workspace_status_empty_url_is_disabled(
             self, cache_get, passport_headers):
         client = ManagerAPI()
 
-        with self.assertRaises(requests.exceptions.MissingSchema):
-            client.get_workspace_status('myworkspace')
+        self.assertFalse(client.enabled)
+        self.assertEqual(client.get_workspace_status('myworkspace'), (True, None))
+        passport_headers.assert_not_called()
+        cache_get.assert_not_called()
 
 
 @override_settings(WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
@@ -119,9 +121,12 @@ class ManagerAPISendUsageTest(SimpleTestCase):
                 with override_settings(WORKFLOW_MANAGER_URL=manager_url):
                     client = ManagerAPI()
 
-                    self.assertEqual(client.enabled, manager_url is not None)
-                    self.assertEqual(client.base_url, manager_url)
+                    self.assertFalse(client.enabled)
+                    self.assertIsNone(client.base_url)
+                    self.assertIsNone(client.headers)
                     with requests_mock.Mocker() as mock_requests:
                         self.assertIsNone(client.send_usage([]))
+                        self.assertEqual(client.get_status('workspace', 'autotest'), (True, None))
 
                     self.assertEqual(len(mock_requests.request_history), 0)
+        passport_headers.assert_not_called()

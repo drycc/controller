@@ -1,4 +1,5 @@
 import logging
+from functools import partial
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -6,7 +7,7 @@ from cryptography.x509.oid import ExtensionOID, NameOID
 from pytz import utc
 
 from django.shortcuts import get_object_or_404
-from django.db import models
+from django.db import models, transaction
 from django.core.exceptions import SuspiciousOperation
 from django.contrib.auth import get_user_model
 from rest_framework.exceptions import ValidationError
@@ -206,18 +207,20 @@ class Certificate(AuditedModel):
     def detach(self, *args, **kwargs):
         # remove the certificate from the domain
         domain = get_object_or_404(Domain, domain=kwargs['domain'])
+        namespace, certname = domain.app.id, self.certname
         domain.certificate = None
         domain.save()
 
-        namespace = domain.app.id
-
         # only delete if it exists and if no other domains depend on secret
         if len(self.domains) == 0:
-            try:
-                # We raise an exception when a secret doesn't exist
-                self.scheduler.secret.get(namespace, self.certname)
-                self.scheduler.secret.delete(namespace, self.certname)
-            except KubeException as e:
-                raise ServiceUnavailable(
-                    "Could not delete certificate secret {} for application {}".format(
-                        self.certname, namespace)) from e
+            transaction.on_commit(partial(self._delete_secret, namespace, certname))
+
+    def _delete_secret(self, namespace, certname):
+        try:
+            # We raise an exception when a secret doesn't exist
+            self.scheduler.secret.get(namespace, certname)
+            self.scheduler.secret.delete(namespace, certname)
+        except KubeException as e:
+            raise ServiceUnavailable(
+                "Could not delete certificate secret {} for application {}".format(
+                    certname, namespace)) from e

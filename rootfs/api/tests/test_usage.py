@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import requests
+import requests_mock
+from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
@@ -18,7 +20,11 @@ from api.models.config import Config
 from api.models.gateway import Gateway
 from api.models.usage import UsageOutbox
 from api.models.volume import Volume
+from api.tests import adapter, DryccTestCase
 from api.usage import build_usage_event, deliver_pending_usage, enqueue_usage
+
+
+User = get_user_model()
 
 
 class UsageOutboxModelTest(TestCase):
@@ -263,6 +269,29 @@ class UsageEnrollmentTest(TestCase):
         self.assertEqual(rows[0].identifier, event['identifier'])
         self.assertEqual(rows[0].payload, event)
         self.assertEqual(rows[0].available_at, available_at)
+
+    def test_keyed_event_preserves_identifier_and_normalizes_payload(self):
+        event = self.event(
+            app_id='12345678123456781234567812345678',
+            usage='12.500', timestamp=1700000001.999, event_key='one-off')
+
+        with mock.patch('api.tasks.send_usage.delay'):
+            row = enqueue_usage([event])[0]
+
+        self.assertEqual(row.identifier, event['identifier'])
+        self.assertEqual(row.payload['app_id'], '12345678-1234-5678-1234-567812345678')
+        self.assertEqual(row.payload['usage'], 12.5)
+        self.assertEqual(row.payload['timestamp'], 1700000001)
+        self.assertNotIn('event_key', row.payload)
+
+    def test_rejects_malformed_identifiers(self):
+        for identifier in ('', 'A' * 64, 'g' * 64, 'a' * 63, 7, None):
+            with self.subTest(identifier=identifier):
+                event = self.event()
+                event['identifier'] = identifier
+                with self.assertRaises(ValueError):
+                    enqueue_usage([event])
+        self.assertEqual(UsageOutbox.objects.count(), 0)
 
     def test_business_rollback_discards_rows_and_commit_callbacks(self):
         with mock.patch('api.tasks.send_usage.delay') as delay:
@@ -555,6 +584,73 @@ class UsageProducerTest(SimpleTestCase):
                     [now + timedelta(seconds=1), now + timedelta(seconds=2)])
 
 
+@requests_mock.Mocker(real_http=True, adapter=adapter)
+class RealTimeUsageSignalIntegrationTest(DryccTestCase):
+    fixtures = ['tests.json']
+
+    def setUp(self):
+        self.user = User.objects.get(username='autotest')
+        self.token = self.get_or_create_token(self.user)
+        self.client.credentials(HTTP_AUTHORIZATION='Token ' + self.token)
+        with self.settings(WORKFLOW_MANAGER_URL=''):
+            self.app = App.objects.get(id=self.create_app())
+
+    def assert_enrolled_events(self, count):
+        rows = list(UsageOutbox.objects.order_by('created'))
+        self.assertEqual(len(rows), count)
+        for row in rows:
+            self.assertEqual(row.payload['identifier'], row.identifier)
+            self.assertRegex(row.identifier, r'^[0-9a-f]{64}$')
+            self.assertEqual(set(row.payload), {
+                'app_id', 'workspace', 'name', 'type', 'unit', 'usage', 'kwargs',
+                'timestamp', 'identifier',
+            })
+            self.assertNotIn('event_key', row.payload)
+        return rows
+
+    def run_enabled(self, operation):
+        with self.settings(
+                WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1'), \
+                mock.patch(
+                    'api.clients.PassportAPI.headers', new_callable=mock.PropertyMock,
+                    return_value={}), \
+                mock.patch('api.tasks.send_usage.delay') as delay:
+            with self.captureOnCommitCallbacks(execute=True):
+                operation()
+        delay.assert_called_with()
+
+    def test_app_structure_signal_enqueues_keyed_event(self, mock_requests):
+        Config.objects.create(app=self.app, limits={'web': 'standard-web'})
+        self.app.structure = {'web': 2}
+
+        self.run_enabled(lambda: self.app.save(update_fields=['structure']))
+
+        row, = self.assert_enrolled_events(1)
+        self.assertEqual(row.payload['usage'], 2)
+        self.assertEqual(row.payload['name'], 'standard-web')
+        self.assertEqual(row.payload['kwargs'], {'ptype': 'web'})
+
+    def test_config_create_signal_enqueues_keyed_event(self, mock_requests):
+        App.objects.filter(pk=self.app.pk).update(structure={'web': 3})
+        self.app.refresh_from_db()
+
+        self.run_enabled(lambda: Config.objects.create(
+            app=self.app, limits={'web': 'standard-web'}))
+
+        row, = self.assert_enrolled_events(1)
+        self.assertEqual(row.payload['usage'], 3)
+        self.assertEqual(row.payload['name'], 'standard-web')
+
+    def test_volume_create_signal_enqueues_keyed_event(self, mock_requests):
+        self.run_enabled(lambda: Volume.objects.create(
+            app=self.app, name='data', size='1G'))
+
+        row, = self.assert_enrolled_events(1)
+        self.assertEqual(row.payload['type'], 'volume')
+        self.assertEqual(row.payload['usage'], 1073741824)
+        self.assertEqual(row.payload['kwargs'], {'name': 'data'})
+
+
 class UsageSignalTest(SimpleTestCase):
 
     def setUp(self):
@@ -651,6 +747,34 @@ class UsageSignalTest(SimpleTestCase):
                 producer.assert_not_called()
                 enqueue.assert_not_called()
                 event_key.assert_not_called()
+
+    def test_blank_manager_url_has_no_passport_or_producer_side_effects(self):
+        cases = (
+            (signals.app_changed_handle, self.app, {
+                'created': False, 'update_fields': {'structure'},
+            }),
+            (signals.config_changed_handle, self.config, {
+                'created': True, 'update_fields': None,
+            }),
+            (signals.volume_changed_handle, self.volume, {
+                'created': True, 'update_fields': None,
+            }),
+        )
+        with mock.patch(
+                'api.clients.PassportAPI.headers', new_callable=mock.PropertyMock) as headers, \
+                mock.patch('api.signals.enqueue_usage') as enqueue, \
+                mock.patch('api.signals.uuid.uuid4') as event_key:
+            for manager_url in (None, '', '   '):
+                for handler, instance, signal_kwargs in cases:
+                    with self.subTest(manager_url=manager_url, handler=handler.__name__), \
+                            override_settings(WORKFLOW_MANAGER_URL=manager_url):
+                        handler(sender=type(instance), instance=instance, **signal_kwargs)
+
+        headers.assert_not_called()
+        enqueue.assert_not_called()
+        event_key.assert_not_called()
+        self.app.to_usage.assert_not_called()
+        self.volume.to_usage.assert_not_called()
 
     def test_each_real_time_emission_uses_a_new_event_key(self):
         keys = [uuid.UUID(int=1), uuid.UUID(int=2)]

@@ -63,6 +63,60 @@ class TestTLS(DryccTransactionTestCase):
                         self.assertIs(raised.exception.__cause__, error)
                         resource.create.assert_not_called()
 
+    def test_certificate_upsert_does_not_create_after_get_failure(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        Domain.objects.create(app=app, domain='tls.example.com', ptype=PTYPE_WEB)
+        tls = app.tls_set.latest()
+        tls.certs_auto_enabled = True
+        for status_code in (403, 500, None):
+            with self.subTest(status_code=status_code):
+                if status_code is None:
+                    error = KubeException('network failure')
+                else:
+                    response = mock.Mock(status_code=status_code, reason='failure')
+                    response.json.return_value = {}
+                    error = KubeHTTPException(response, 'get certificate')
+                with mock.patch.object(
+                        TLS, 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+                    certificate = scheduler.return_value.certificate
+                    if status_code is None:
+                        certificate.get.side_effect = error
+                    else:
+                        certificate.get.return_value = error.response
+                    with self.assertRaises(KubeException) as raised:
+                        tls.refresh_certificate_to_k8s()
+                    if status_code is None:
+                        self.assertIs(raised.exception, error)
+                    else:
+                        self.assertIs(raised.exception.response, error.response)
+                    certificate.create.assert_not_called()
+                    certificate.put.assert_not_called()
+
+    def test_certificate_upsert_updates_or_creates_only_for_expected_status(
+            self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        Domain.objects.create(app=app, domain='tls.example.com', ptype=PTYPE_WEB)
+        tls = app.tls_set.latest()
+        tls.certs_auto_enabled = True
+        for status_code in (200, 404):
+            with self.subTest(status_code=status_code):
+                response = mock.Mock(status_code=status_code, reason='response')
+                response.json.return_value = {'metadata': {'resourceVersion': '7'}}
+                with mock.patch.object(
+                        TLS, 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+                    certificate = scheduler.return_value.certificate
+                    certificate.get.return_value = response
+                    tls.refresh_certificate_to_k8s()
+                    if status_code == 200:
+                        certificate.put.assert_called_once_with(
+                            app.id, f'{app.id}-auto-tls', hosts=['tls.example.com'],
+                            version='7')
+                        certificate.create.assert_not_called()
+                    else:
+                        certificate.create.assert_called_once_with(
+                            app.id, f'{app.id}-auto-tls', hosts=['tls.example.com'])
+                        certificate.put.assert_not_called()
+
     def test_k8s_upsert_creates_after_not_found(self, mock_requests):
         app = App.objects.get(id=self.create_app())
         tls = app.tls_set.latest()

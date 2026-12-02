@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import random
+import re
 import uuid
 from datetime import datetime, timedelta
 
@@ -86,6 +87,23 @@ def _validate_choice(value, field, choices):
     return value
 
 
+def _build_usage_payload(
+    *, app_id, workspace, name, type, unit, usage, kwargs, timestamp,
+):
+    if not isinstance(kwargs, dict):
+        raise ValueError('kwargs must be an object')
+    return {
+        'app_id': _normalize_uuid(app_id, 'app_id'),
+        'workspace': _normalize_uuid(workspace, 'workspace'),
+        'name': _validate_name(name),
+        'type': _validate_choice(type, 'type', _USAGE_TYPES),
+        'unit': _validate_choice(unit, 'unit', _USAGE_UNITS),
+        'usage': _normalize_usage(usage),
+        'kwargs': kwargs,
+        'timestamp': _normalize_timestamp(timestamp),
+    }
+
+
 def build_usage_event(
     *,
     app_id: str,
@@ -99,19 +117,10 @@ def build_usage_event(
     event_key: str | None = None,
 ) -> dict:
     """Validate, normalize, and identify one canonical Usage event."""
-    if not isinstance(kwargs, dict):
-        raise ValueError('kwargs must be an object')
-
-    event = {
-        'app_id': _normalize_uuid(app_id, 'app_id'),
-        'workspace': _normalize_uuid(workspace, 'workspace'),
-        'name': _validate_name(name),
-        'type': _validate_choice(type, 'type', _USAGE_TYPES),
-        'unit': _validate_choice(unit, 'unit', _USAGE_UNITS),
-        'usage': _normalize_usage(usage),
-        'kwargs': kwargs,
-        'timestamp': _normalize_timestamp(timestamp),
-    }
+    event = _build_usage_payload(
+        app_id=app_id, workspace=workspace, name=name, type=type, unit=unit,
+        usage=usage, kwargs=kwargs, timestamp=timestamp,
+    )
     material = {key: value for key, value in event.items() if key != 'usage'}
     if event_key is not None:
         material['event_key'] = event_key
@@ -132,11 +141,13 @@ def _validate_enrollment_event(event):
     }
     if not isinstance(event, dict) or set(event) != fields:
         raise ValueError(f'Usage event must contain exactly: {", ".join(sorted(fields))}')
-    payload = build_usage_event(**{
+    payload = _build_usage_payload(**{
         key: value for key, value in event.items() if key != 'identifier'
     })
-    if event['identifier'] != payload['identifier']:
-        raise ValueError('Usage event identifier does not match its canonical identity')
+    identifier = event['identifier']
+    if not isinstance(identifier, str) or re.fullmatch(r'[0-9a-f]{64}', identifier) is None:
+        raise ValueError('Usage event identifier must be a lowercase SHA-256 hex digest')
+    payload['identifier'] = identifier
     return payload
 
 
