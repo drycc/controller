@@ -29,7 +29,7 @@ class PersistentVolumeClaim(Resource):
         data = self.manifest(namespace, name, **kwargs)
         response = self.http_post(url, json=data)
         self._raise_for_status(
-            response, ignore_exception, 'create persistentvolumeclaim "{}"', namespace)
+            response, ignore_exception, 'create persistentvolumeclaim "{}"', name)
         return response
 
     def patch(self, namespace, name, ignore_exception=False, **kwargs):

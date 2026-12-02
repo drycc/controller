@@ -17,6 +17,11 @@ class AddonClass(Resource):
         self._raise_for_status(response, ignore_exception, message, *args)
         return response
 
+    def delete(self, name, ignore_exception=False, **kwargs):
+        url = self._resource_url(None, 'addonclasses', name)
+        message, args = self._resource_message('delete', None, name)
+        return self._delete_response(url, ignore_exception, message, *args)
+
 
 class AddonResource(Resource):
     api_prefix = 'apis'
