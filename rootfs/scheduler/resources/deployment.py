@@ -12,19 +12,18 @@ class Deployment(Resource):
     api_version = 'apps/v1'
 
     def manifest(self, namespace, name, **kwargs):
-        image = kwargs.get('image')
-        command = kwargs.get('command')
-        args = kwargs.get('args')
-        spec_annotations = kwargs.get('spec_annotations', {})
-        app_type = kwargs.get('app_type')
-        replicas = kwargs.get('replicas', 0)
-        batches = kwargs.get('deploy_batches', None)
-        tags = kwargs.get('tags', {})
-        annotations = kwargs.get('annotations', {})
+        manifest = self._base_manifest(namespace, name, **kwargs)
+        self._apply_rollout_strategy(manifest, kwargs)
+        manifest['spec']['template'] = self._build_pod_template(namespace, name, **kwargs)
+        return manifest
 
+    def _base_manifest(self, namespace, name, **kwargs):
         labels = copy.deepcopy(kwargs.get('labels', {}))
-        labels.update({'app': namespace, 'type': app_type, 'heritage': 'drycc'})
-
+        labels.update({
+            'app': namespace,
+            'type': kwargs.get('app_type'),
+            'heritage': 'drycc',
+        })
         manifest = {
             'kind': 'Deployment',
             'apiVersion': self.api_version,
@@ -36,18 +35,22 @@ class Deployment(Resource):
                 }
             },
             'spec': {
-                'replicas': replicas,
+                'replicas': kwargs.get('replicas', 0),
                 'selector': {
                     'matchLabels': labels
                 },
             }
         }
+        if "resource_version" in kwargs:
+            manifest["metadata"]["resourceVersion"] = kwargs.get("resource_version")
+        return manifest
 
-        # Add deployment strategy
-        maxSurge = self._get_deploy_steps(batches, tags)
+    def _apply_rollout_strategy(self, manifest, kwargs):
+        replicas = kwargs.get('replicas', 0)
+        maxSurge = self._get_deploy_steps(
+            kwargs.get('deploy_batches', None), kwargs.get('tags', {}))
         if replicas > 0 and replicas < maxSurge:
             maxSurge = replicas
-
         manifest['spec']['strategy'] = {
             'rollingUpdate': {
                 'maxSurge': maxSurge,
@@ -55,28 +58,23 @@ class Deployment(Resource):
             },
             'type': 'RollingUpdate',
         }
-
         if kwargs.get('deployment_revision_history_limit', None) is not None:
             manifest['spec']['revisionHistoryLimit'] = int(
                 kwargs.get('deployment_revision_history_limit')
             )
 
-        # pass image/command/args to pod manifest
-        pod_image = kwargs.get('image', image)
+    def _build_pod_template(self, namespace, name, **kwargs):
         pod_kwargs = {k: v for k, v in kwargs.items() if k not in ('image', 'command', 'args')}
-        pod_kwargs['command'] = kwargs.get('command', command)
-        pod_kwargs['args'] = kwargs.get('args', args)
-
-        manifest['spec']['template'] = self.pod.manifest(namespace, name, pod_image, **pod_kwargs)
-
-        manifest['spec']['template']['metadata']['annotations'] = spec_annotations
-        manifest['spec']['template']['spec']['automountServiceAccountToken'] = False
+        pod_kwargs['command'] = kwargs.get('command')
+        pod_kwargs['args'] = kwargs.get('args')
+        template = self.pod.manifest(
+            namespace, name, kwargs.get('image'), **pod_kwargs)
+        template['metadata']['annotations'] = kwargs.get('spec_annotations', {})
+        template['spec']['automountServiceAccountToken'] = False
+        annotations = kwargs.get('annotations', {})
         if annotations:
-            manifest['spec']['template']['metadata']['annotations'].update(annotations)
-        if "resource_version" in kwargs:
-            manifest["metadata"]["resourceVersion"] = kwargs.get("resource_version")
-
-        return manifest
+            template['metadata']['annotations'].update(annotations)
+        return template
 
     def create(self, namespace, name, ignore_exception=False, **kwargs):
         manifest = self.manifest(namespace, name, **kwargs)
@@ -193,32 +191,17 @@ class Deployment(Resource):
         try:
             ready, _ = self.are_replicas_ready(namespace, name)
             if ready:
-                # nothing more to do - False since it is not in progress
                 self.log(namespace, 'All replicas for Deployment {} are ready'.format(name), level=logging.DEBUG)  # noqa
                 return False, False
         except KubeHTTPException as e:
-            # Deployment doesn't exist
             if e.response.status_code == 404:
                 self.log(namespace, 'Deployment {} does not exist yet'.format(name), level=logging.DEBUG)  # noqa
                 return False, False
 
-        # get deployment information
-        deployment = self.deployment.get(namespace, name).json()
-        # get pod template labels since they include the release version
-        labels = deployment['spec']['template']['metadata']['labels']
-        containers = deployment['spec']['template']['spec']['containers']
-
-        # calculate base deploy timeout
-        deploy_timeout = self.pod.deploy_probe_timeout(timeout, namespace, labels, containers)
-
-        # a rough calculation that figures out an overall timeout
-        steps = self._get_deploy_steps(batches, tags)
-        batches = self._get_deploy_batches(steps, replicas)
-        timeout = len(batches) * deploy_timeout
-
-        # is there a slow image pull or image issues
+        labels, containers = self._load_rollout_context(namespace, name)
         try:
-            timeout += self.pod._handle_pending_pods(namespace, labels)
+            timeout = self._calculate_rollout_timeout(
+                namespace, labels, containers, timeout, batches, replicas, tags)
         except KubeException as e:
             self.log(
                 namespace,
@@ -228,17 +211,29 @@ class Deployment(Resource):
             )
             return False, True
 
-        # fetch the latest RS for Deployment and use the start time to compare to deploy timeout
+        replica = self._get_latest_replicaset(namespace, labels)
+        return self._rollout_decision(namespace, name, labels, replica, timeout)
+
+    def _load_rollout_context(self, namespace, name):
+        deployment = self.deployment.get(namespace, name).json()
+        template = deployment['spec']['template']
+        return template['metadata']['labels'], template['spec']['containers']
+
+    def _calculate_rollout_timeout(
+            self, namespace, labels, containers, timeout, batches, replicas, tags):
+        deploy_timeout = self.pod.deploy_probe_timeout(timeout, namespace, labels, containers)
+        steps = self._get_deploy_steps(batches, tags)
+        batches = self._get_deploy_batches(steps, replicas)
+        timeout = len(batches) * deploy_timeout
+        return timeout + self.pod._handle_pending_pods(namespace, labels)
+
+    def _get_latest_replicaset(self, namespace, labels):
         replicasets = self.rs.get(namespace, labels=labels).json()['items']
-        # the labels should ensure that only 1 replicaset due to the version label
         if replicasets and len(replicasets) != 1:
-            # if more than one then sort by start time to newest is first
             replicasets.sort(key=lambda x: x['metadata']['creationTimestamp'], reverse=True)
+        return replicasets.pop()
 
-        # work with the latest copy
-        replica = replicasets.pop()
-
-        # throw an exception if over TTL so error is bubbled up
+    def _rollout_decision(self, namespace, name, labels, replica, timeout):
         start = self.parse_date(replica['metadata']['creationTimestamp'])
         if (start + timedelta(seconds=timeout)) < datetime.now(timezone.utc):
             self.log(
@@ -248,13 +243,11 @@ class Deployment(Resource):
                 level=logging.DEBUG,
             )
             return False, True
-
         try:
             self._check_for_failed_events(namespace, labels=labels)
         except KubeException as e:
             self.log(namespace, e)
             return False, True
-
         return True, False
 
     def are_replicas_ready(self, namespace, name):
@@ -316,62 +309,61 @@ class Deployment(Resource):
         Deals with the wait time, timesout and more
         """
         replicas = int(kwargs.get('replicas', 0))
-        # If desired is 0 then there is no ready state to check on
         if replicas == 0:
             return
 
-        current = int(kwargs.get('previous_replicas', 0))
-        batches = kwargs.get('deploy_batches', None)
-        timeout = kwargs.get('deploy_timeout', 120)
-        tags = kwargs.get('tags', {})
-        steps = self._get_deploy_steps(batches, tags)
-        batches = self._get_deploy_batches(steps, replicas)
-
-        deployment = self.get(namespace, name).json()
-        labels = deployment['spec']['template']['metadata']['labels']
-        containers = deployment['spec']['template']['spec']['containers']
-
-        # if it was a scale down operation, wait until terminating pods are done
-        # Deployments say they are ready even when pods are being terminated
-        if replicas < current:
-            self.pods.wait_until_terminated(namespace, labels, current, replicas)
+        current, batches, labels, containers = self._prepare_wait_context(
+            namespace, name, replicas, kwargs)
+        if self._wait_for_scale_down(namespace, labels, current, replicas):
             return
 
-        # calculate base deploy timeout
-        deploy_timeout = self.pod.deploy_probe_timeout(timeout, namespace, labels, containers)
-
-        # a rough calculation that figures out an overall timeout
+        deploy_timeout = self.pod.deploy_probe_timeout(
+            kwargs.get('deploy_timeout', 120), namespace, labels, containers)
         timeout = len(batches) * deploy_timeout
         self.log(namespace, 'This deployments overall timeout is {}s - batch timeout is {}s and there are {} batches to deploy with a total of {} pods'.format(timeout, deploy_timeout, len(batches), replicas))  # noqa
-
-        # check for failed events(when quota exceeded for example)
         self._check_for_failed_events(namespace, labels=labels)
+        self._poll_replicas(namespace, name, labels, timeout)
 
+        ready, _ = self.are_replicas_ready(namespace, name)
+        if not ready:
+            self.pod._handle_not_ready_pods(namespace, labels)
+
+    def _prepare_wait_context(self, namespace, name, replicas, kwargs):
+        current = int(kwargs.get('previous_replicas', 0))
+        steps = self._get_deploy_steps(
+            kwargs.get('deploy_batches', None), kwargs.get('tags', {}))
+        batches = self._get_deploy_batches(steps, replicas)
+        deployment = self.get(namespace, name).json()
+        template = deployment['spec']['template']
+        labels = template['metadata']['labels']
+        containers = template['spec']['containers']
+        return current, batches, labels, containers
+
+    def _wait_for_scale_down(self, namespace, labels, current, replicas):
+        if replicas >= current:
+            return False
+        self.pods.wait_until_terminated(namespace, labels, current, replicas)
+        return True
+
+    def _poll_replicas(self, namespace, name, labels, timeout):
         waited = 0
         while waited < timeout:
             ready, availablePods = self.are_replicas_ready(namespace, name)
             if ready:
                 break
-
-            # check every 10 seconds for pod failures.
-            # Depend on Deployment checks for ready pods
             if waited > 0 and (waited % 10) == 0:
-                additional_timeout = self.pod._handle_pending_pods(namespace, labels)
-                if additional_timeout:
-                    timeout += additional_timeout
-                    # add 10 minutes to timeout to allow a pull image operation to finish
-                    self.log(namespace, 'Kubernetes has been pulling the image for {}s'.format(waited))  # noqa
-                    self.log(namespace, 'Increasing timeout by {}s to allow a pull image operation to finish for pods'.format(additional_timeout))  # noqa
-
+                timeout += self._extend_for_pending_pods(namespace, labels, waited)
                 self.log(namespace, "waited {}s and {} pods are in service".format(waited, availablePods))  # noqa
-
             waited += 1
             time.sleep(1)
 
-        # check if the replicas are still not ready because of healthcheck failures
-        ready, _ = self.are_replicas_ready(namespace, name)
-        if not ready:
-            self.pod._handle_not_ready_pods(namespace, labels)
+    def _extend_for_pending_pods(self, namespace, labels, waited):
+        additional_timeout = self.pod._handle_pending_pods(namespace, labels)
+        if not additional_timeout:
+            return 0
+        self.log(namespace, 'Kubernetes has been pulling the image for {}s'.format(waited))  # noqa
+        self.log(namespace, 'Increasing timeout by {}s to allow a pull image operation to finish for pods'.format(additional_timeout))  # noqa
+        return additional_timeout
 
     def _check_for_failed_events(self, namespace, labels):
         """
@@ -477,19 +469,23 @@ class Deployment(Resource):
         try:
             self.get(namespace, name)
         except KubeHTTPException as e:
-            if e.response.status_code == 404:
-                try:
-                    spec_annotations = kwargs.get('spec_annotations', {})
-                    self.create(namespace, name, image=image, command=command, args=args,
-                                spec_annotations=spec_annotations, **kwargs)
-                except KubeException:
-                    try:
-                        self.get(namespace, name)
-                    except KubeHTTPException as e:
-                        if e.response.status_code != 404:
-                            self.delete(namespace, name)
-                    raise
-            else:
+            if e.response.status_code != 404:
                 raise
-
+            self._create_missing_deployment(namespace, name, image, command, args, kwargs)
         self.scale(namespace, name, **kwargs)
+
+    def _create_missing_deployment(self, namespace, name, image, command, args, kwargs):
+        try:
+            spec_annotations = kwargs.get('spec_annotations', {})
+            self.create(namespace, name, image=image, command=command, args=args,
+                        spec_annotations=spec_annotations, **kwargs)
+        except KubeException:
+            self._cleanup_failed_create(namespace, name)
+            raise
+
+    def _cleanup_failed_create(self, namespace, name):
+        try:
+            self.get(namespace, name)
+        except KubeHTTPException as e:
+            if e.response.status_code != 404:
+                self.delete(namespace, name)

@@ -114,23 +114,32 @@ class Pod(Resource):
         }
 
     def manifest(self, namespace, name, image, **kwargs):
-        version, app_type = kwargs.get('version'), kwargs.get('app_type')
+        manifest = self._base_pod_manifest(namespace, name, kwargs)
+        spec = manifest['spec']
+        self._apply_pod_runtime_options(spec, kwargs)
+        container = self._build_application_container(namespace, image, kwargs)
+        if kwargs.get('image_pull_secret_name', None) is not None:
+            spec['imagePullSecrets'] = [{'name': kwargs.get('image_pull_secret_name')}]
+        spec['containers'] = [container]
+        manifest["metadata"] = dict_merge(manifest["metadata"], self.metadata)
+        return manifest
 
-        # labels that represent the pod(s)
+    def _base_pod_manifest(self, namespace, name, kwargs):
         labels = copy.deepcopy(kwargs.get('labels', {}))
-        labels.update(
-            {'app': namespace, 'type': app_type, 'version': version, 'heritage': 'drycc'}
-        )
-
-        # create base pod structure
-        manifest = {
+        labels.update({
+            'app': namespace,
+            'type': kwargs.get('app_type'),
+            'version': kwargs.get('version'),
+            'heritage': 'drycc',
+        })
+        return {
             'kind': 'Pod',
             'apiVersion': self.api_version,
             'metadata': {
-              'name': name,
-              'namespace': namespace,
-              'labels': labels,
-              'annotations': kwargs.get('annotations', {}),
+                'name': name,
+                'namespace': namespace,
+                'labels': labels,
+                'annotations': kwargs.get('annotations', {}),
             },
             'spec': {
                 "affinity": self.affinity(name),
@@ -138,45 +147,28 @@ class Pod(Resource):
                 'securityContext': kwargs.get('pod_security_context', {}),
             }
         }
-        # pod manifest spec
-        spec = manifest['spec']
-        # pod runtimeClassName
+
+    @staticmethod
+    def _apply_pod_runtime_options(spec, kwargs):
         if kwargs.get('runtime_class_name', ''):
             spec['runtimeClassName'] = kwargs.get('runtime_class_name')
         if kwargs.get('dns_policy', ''):
             spec['dnsPolicy'] = kwargs.get('dns_policy')
-
-        # what should the pod do if it exits
         spec['restartPolicy'] = kwargs.get('restart_policy', 'Always')
-
-        # apply tags as needed to restrict pod to particular node(s)
         spec['nodeSelector'].update(kwargs.get('tags', {}))
-
-        # How long until a pod is forcefully terminated. 30 is kubernetes default
         spec['terminationGracePeriodSeconds'] = kwargs.get('termination_grace_period_seconds', 30)
-        # set pod volumes
         spec['volumes'] = kwargs.get('volumes', [])
-        # create the base container
-        container = {}
 
-        # process to call
+    def _build_application_container(self, namespace, image, kwargs):
+        container = {}
         if kwargs.get('command', []):
             container['command'] = kwargs.get('command')
         if kwargs.get('args', []):
             container['args'] = kwargs.get('args')
-
-        # set information to the application container
         kwargs['image'] = image
-        container_name = namespace + '-' + app_type
+        container_name = namespace + '-' + kwargs.get('app_type')
         self._set_container(namespace, container_name, container, **kwargs)
-        # add image to the mix
-        if kwargs.get('image_pull_secret_name', None) is not None:
-            # apply image pull secret to a Pod spec
-            spec['imagePullSecrets'] = [{'name': kwargs.get('image_pull_secret_name')}]
-
-        spec['containers'] = [container]
-        manifest["metadata"] = dict_merge(manifest["metadata"], self.metadata)
-        return manifest
+        return container
 
     def _set_container(self, namespace, container_name, data, **kwargs):
         """Set app container information (env, healthcheck, etc) on a Pod"""
