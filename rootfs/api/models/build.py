@@ -1,4 +1,5 @@
 import logging
+import re
 from copy import deepcopy
 from collections import defaultdict
 from django.db import models
@@ -101,6 +102,13 @@ class Build(UuidAuditedModel):
             if pipeline['ptype'] in ptypes:
                 results.append(pipeline)
         return results
+
+    def save(self, *args, **kwargs):
+        for ptype in self.ptypes:
+            image = self.get_image(ptype)
+            if re.match(r'^(localhost|127\.0\.0\.1)(:\d+)?/', image):
+                raise DryccException("image must not use the loopback address")
+        return super().save(*args, **kwargs)
 
     def create_release(self, user, *args, **kwargs):
         latest_release = Release.latest(self.app)

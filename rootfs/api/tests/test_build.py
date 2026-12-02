@@ -547,6 +547,7 @@ class BuildTest(DryccTransactionTestCase):
             body = {'image': image, 'stack': 'container'}
             response = self.client.post(url, body)
             self.assertEqual(response.status_code, 400, response.data)
+            self.assertFalse(Build.objects.filter(app__id=app_id).exists())
 
     def test_build_image_in_registry_with_auth(self, mock_requests):
         """add authentication to the build"""

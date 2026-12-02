@@ -162,11 +162,6 @@ class BuildViewSet(ReleasableViewSet):
 
     def perform_create(self, serializer):
         build = serializer.save(app=self.app)
-        for ptype in build.ptypes:
-            image = build.get_image(ptype)
-            is_loopback = re.compile(r'^(localhost|127\.0\.0\.1)(:\d+)?/').match
-            if is_loopback(image):
-                raise DryccException("image must not use the loopback address")
         build.create_release(self.request.user)
 
 
