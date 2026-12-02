@@ -1128,7 +1128,7 @@ class MockSchedulerClient(KubeHTTPClient):
                 'access-key-id': 'i am a key',
                 'access-secret-key': 'i am a secret'
             }
-            self.secret.create('drycc', 'objectstorage-keyfile', secrets)
+            self.secret.create('drycc', 'objectstorage-keyfile', data=secrets)
 
         try:
             self.secret.get('drycc', 'controller-creds')
@@ -1138,7 +1138,7 @@ class MockSchedulerClient(KubeHTTPClient):
                 'registry-username': 'test',
                 'registry-password': 'test',
             }
-            self.secret.create('drycc', 'controller-creds', secrets)
+            self.secret.create('drycc', 'controller-creds', data=secrets)
 
         try:
             self.ns.get('duplicate')
@@ -1171,7 +1171,7 @@ class MockSchedulerClient(KubeHTTPClient):
                 'access-key-id': 'i am a key',
                 'access-secret-key': 'i am a secret'
             }
-            self.secret.create('drycc', 'objectstorage-keyfile', secrets)
+            self.secret.create('drycc', 'objectstorage-keyfile', data=secrets)
 
         try:
             self.secret.get('drycc', 'controller-creds')
@@ -1181,7 +1181,7 @@ class MockSchedulerClient(KubeHTTPClient):
                 'registry-username': 'test',
                 'registry-password': 'test',
             }
-            self.secret.create('drycc', 'controller-creds', secrets)
+            self.secret.create('drycc', 'controller-creds', data=secrets)
 
         try:
             self.ns.get('duplicate')

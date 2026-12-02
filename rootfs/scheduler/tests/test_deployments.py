@@ -351,7 +351,7 @@ class DeploymentsTest(TestCase):
         message = 'Quota exeeded'
         self.scheduler.ev.create(self.namespace,
                                  '{}'.format(generate_random_name()),
-                                 message,
+                                 message=message,
                                  type='Warning',
                                  regarding=regarding,
                                  reason='FailedCreate')

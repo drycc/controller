@@ -11,27 +11,6 @@ class Deployment(Resource):
     api_prefix = 'apis'
     api_version = 'apps/v1'
 
-    def get(self, namespace, name=None, ignore_exception=False, **kwargs):
-        """
-        Fetch a single Deployment or a list
-        """
-        url = '/namespaces/{}/deployments'
-        args = [namespace]
-        if name is not None:
-            args.append(name)
-            url += '/{}'
-            message = 'get Deployment "{}" in Namespace "{}"'
-        else:
-            message = 'get Deployments in Namespace "{}"'
-
-        url = self.api(url, *args)
-        response = self.http_get(url, params=self.query_params(**kwargs))
-        if self.unhealthy(response.status_code) and not ignore_exception:
-            args.reverse()  # error msg is in reverse order
-            raise KubeHTTPException(response, message, *args)
-
-        return response
-
     def manifest(self, namespace, name, **kwargs):
         image = kwargs.get('image')
         command = kwargs.get('command')
@@ -99,19 +78,17 @@ class Deployment(Resource):
 
         return manifest
 
-    def create(self, namespace, name, **kwargs):
+    def create(self, namespace, name, ignore_exception=False, **kwargs):
         manifest = self.manifest(namespace, name, **kwargs)
 
-        url = self.api("/namespaces/{}/deployments", namespace)
+        url = self._resource_url(namespace, 'deployments')
         response = self.http_post(url, json=manifest)
         if self.unhealthy(response.status_code):
             self.log(
                 namespace, 'template: {}'.format(json.dumps(manifest, indent=4)), logging.DEBUG)
-            if not kwargs.get('ignore_exception', False):
-                raise KubeHTTPException(
-                    response,
-                    'create Deployment "{}" in Namespace "{}"', name, namespace
-                )
+            self._raise_for_status(
+                response, ignore_exception,
+                'create Deployment "{}" in Namespace "{}"', name, namespace)
         else:
             self.wait_until_updated(namespace, name)
             self.wait_until_ready(namespace, name, **kwargs)
@@ -132,38 +109,19 @@ class Deployment(Resource):
             self.wait_until_ready(namespace, name, **kwargs)
         return response
 
-    def patch(self, namespace, name, **kwargs):
+    def patch(self, namespace, name, ignore_exception=False, **kwargs):
         manifest = kwargs.pop('manifest', None)
         wait = kwargs.pop('wait', True)
         if manifest is None:
             manifest = self.manifest(namespace, name, **kwargs)
 
-        url = self.api("/namespaces/{}/deployments/{}", namespace, name)
-        response = self.http_patch(
-            url,
-            json=manifest,
-            headers={"Content-Type": "application/merge-patch+json"}
-        )
-
-        if self.unhealthy(response.status_code):
-            self.log(
-                namespace, 'template: {}'.format(json.dumps(manifest, indent=4)), logging.DEBUG)
-            if not kwargs.get('ignore_exception', False):
-                raise KubeHTTPException(response, 'patch Deployment "{}"', name)
-        elif wait:
+        url = self._resource_url(namespace, 'deployments', name)
+        response = self._merge_patch(
+            url, manifest, ignore_exception, 'patch Deployment "{}"', name,
+            log_namespace=namespace)
+        if wait and not self.unhealthy(response.status_code):
             self.wait_until_updated(namespace, name)
             self.wait_until_ready(namespace, name, **kwargs)
-        return response
-
-    def delete(self, namespace, name, **kwargs):
-        url = self.api("/namespaces/{}/deployments/{}", namespace, name)
-        response = self.http_delete(url)
-        if not kwargs.get('ignore_exception', False) and self.unhealthy(response.status_code):
-            raise KubeHTTPException(
-                response,
-                'delete Deployment "{}" in Namespace "{}"', name, namespace
-            )
-
         return response
 
     def scale(self, namespace, name, **kwargs):

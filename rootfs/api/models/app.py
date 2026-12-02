@@ -1185,7 +1185,8 @@ class ConfigMixin(AppBaseMixin):
         try:
             self.scheduler.secret.get(self.id, secret_name)
         except KubeHTTPException:
-            self.scheduler.secret.create(self.id, secret_name, secrets_env, labels=labels)
+            self.scheduler.secret.create(
+                self.id, secret_name, data=secrets_env, labels=labels)
         else:
             self.scheduler.secret.update(self.id, secret_name, secrets_env, labels=labels)
 
@@ -1200,7 +1201,7 @@ class ConfigMixin(AppBaseMixin):
                 self.scheduler.secret.get(namespace, name)
             except KubeHTTPException:
                 self.scheduler.secret.create(
-                    namespace, name, data, secret_type="kubernetes.io/dockerconfigjson"
+                    namespace, name, data=data, secret_type="kubernetes.io/dockerconfigjson"
                 )
             else:
                 self.scheduler.secret.update(

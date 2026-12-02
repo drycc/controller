@@ -192,7 +192,7 @@ class Certificate(AuditedModel):
 
             secret = self.scheduler.secret.get(namespace, self.certname).json()['data']
         except KubeException:
-            self.scheduler.secret.create(namespace, self.certname, data)
+            self.scheduler.secret.create(namespace, self.certname, data=data)
         else:
             # update cert secret to the TLS Ingress format if required
             if secret != data:

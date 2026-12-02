@@ -105,11 +105,12 @@ class TLS(UuidAuditedModel):
                 if response.status_code == 200:
                     data = response.json()
                     version = data["metadata"]["resourceVersion"]
-                    self.scheduler.certificate.put(namespace, name, hosts, version)
+                    self.scheduler.certificate.put(
+                        namespace, name, hosts=hosts, version=version)
                 else:
                     self.log(
                         "certificate {} does not exist".format(namespace), level=logging.INFO)
-                    self.scheduler.certificate.create(namespace, name, hosts)
+                    self.scheduler.certificate.create(namespace, name, hosts=hosts)
             else:
                 self.log("skip creating certificate, no domain name set", logging.WARNING)
         else:
@@ -149,13 +150,13 @@ class TLS(UuidAuditedModel):
         try:
             try:
                 data = self.scheduler.secret.get(self.app.id, secret_name).json()
-                self.scheduler.secret.patch(self.app.id, secret_name, {
+                self.scheduler.secret.patch(self.app.id, secret_name, data={
                     "secret": self.issuer["key_secret"],
                     "version": data["metadata"]["resourceVersion"],
                 })
             except KubeException as e:
                 handle_k8s_upsert_error(e)
-                self.scheduler.secret.create(self.app.id, secret_name, {
+                self.scheduler.secret.create(self.app.id, secret_name, data={
                     "secret": self.issuer["key_secret"],
                 })
         except KubeException as e:

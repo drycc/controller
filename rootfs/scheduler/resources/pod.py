@@ -17,34 +17,16 @@ DEFAULT_CONTAINER_PORT = 5000
 class Pod(Resource):
     short_name = 'po'
 
-    def get(self, namespace, name=None, **kwargs):
-        """
-        Fetch a single Pod or a list
-        """
-        url = '/namespaces/{}/pods'
-        args = [namespace]
-        if name is not None:
-            args.append(name)
-            url += '/{}'
-            message = 'get Pod "{}" in Namespace "{}"'
-        else:
-            message = 'get Pods in Namespace "{}"'
-
-        url = self.api(url, *args)
-        response = self.http_get(url, params=self.query_params(**kwargs))
-        if self.unhealthy(response.status_code):
-            args.reverse()  # error msg is in reverse order
-            raise KubeHTTPException(response, message, *args)
-
-        return response
-
-    def create(self, namespace, name, image, **kwargs):
+    def create(self, namespace, name, ignore_exception=False, **kwargs):
+        image = kwargs.pop('image')
         manifest = self.manifest(namespace, name, image, **kwargs)
 
-        url = self.api('/namespaces/{}/pods', namespace)
+        url = self._resource_url(namespace, 'pods')
         response = self.http_post(url, json=manifest)
         if self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, 'create Pod in Namespace "{}"', namespace)
+            self._raise_for_status(
+                response, ignore_exception, 'create Pod in Namespace "{}"', namespace)
+            return response
 
         # wait for all pods to start - use the same function as scale
         labels = manifest['metadata']['labels']
@@ -322,17 +304,21 @@ class Pod(Resource):
         }
         container.update(terminationperiod)
 
-    def delete(self, namespace, name):
+    def delete(self, namespace, name, ignore_exception=False, **kwargs):
         # get timeout info from pod
-        pod = self.pod.get(namespace, name).json()
+        response = self.pod.get(namespace, name, ignore_exception=ignore_exception)
+        if self.unhealthy(response.status_code):
+            return response
+        pod = response.json()
         # 30 seconds is the kubernetes default
         timeout = pod['spec'].get('terminationGracePeriodSeconds', 30)
 
         # delete pod
-        url = self.api("/namespaces/{}/pods/{}", namespace, name)
-        response = self.http_delete(url)
+        url = self._resource_url(namespace, 'pods', name)
+        response = self._delete_response(
+            url, ignore_exception, 'delete Pod "{}" in Namespace "{}"', name, namespace)
         if self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, 'delete Pod "{}" in Namespace "{}"', name, namespace)
+            return response
 
         # Verify the pod has been deleted
         # Only wait as long as the grace period is - k8s will eventually GC
