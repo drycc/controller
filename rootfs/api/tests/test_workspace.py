@@ -85,6 +85,21 @@ class WorkspaceMemberTest(DryccTestCase):
         self.client.post('/v2/workspaces', {'id': 'testmembers', 'email': 'test@example.com'})
         self.workspace = Workspace.objects.get(id='testmembers')
 
+    def test_member_can_retrieve_member(self):
+        response = self.client.get(
+            f'/v2/workspaces/testmembers/members/{self.user.username}'
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['role'], 'admin')
+
+    def test_non_member_cannot_retrieve_member(self):
+        token2 = self.get_or_create_token(self.user2)
+        self.client.credentials(HTTP_AUTHORIZATION='Token ' + token2)
+        response = self.client.get(
+            f'/v2/workspaces/testmembers/members/{self.user.username}'
+        )
+        self.assertEqual(response.status_code, 404, response.data)
+
     def test_member_management(self):
         # Add member via DB (since POST /members is not supported, users join via invitations)
         WorkspaceMember.objects.create(user=self.user2, workspace=self.workspace, role='member')
