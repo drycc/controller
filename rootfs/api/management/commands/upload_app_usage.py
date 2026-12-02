@@ -18,6 +18,7 @@ class Command(BaseCommand):
         if ManagerAPI().enabled:
             now = timezone.now()
             start_time, timestamp, task_id = now, int(now.timestamp()), uuid.uuid4().hex
+            timestamp -= timestamp % 3600
             logger.info(f"pushing {task_id} resources to workflow_manager when {now}")
             app_list = []
             for app in App.objects.all():

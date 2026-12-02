@@ -9,6 +9,7 @@ from django.template import Template, Context
 from django.contrib.auth import get_user_model
 from api.utils import unit_to_bytes, validate_label, log_app_message
 from api.exceptions import DryccException, ServiceUnavailable
+from api.usage import build_usage_event
 from scheduler import KubeException
 from .base import UuidAuditedModel, handle_k8s_upsert_error
 
@@ -77,19 +78,20 @@ class Volume(UuidAuditedModel):
         """
         log_app_message(logger, self.app.id, message, level)
 
-    def to_usage(self, timestamp: float):
-        return [{
-            "app_id": str(self.app_id),
-            "workspace": self.app.workspace_id,
-            "name": self.type,
-            "type": "volume",
-            "unit": "bytes",
-            "usage": unit_to_bytes(self.size),
-            "kwargs": {
+    def to_usage(self, timestamp: float, event_key: str | None = None):
+        return [build_usage_event(
+            app_id=str(self.app_id),
+            workspace=self.app.workspace_id,
+            name=self.type,
+            type="volume",
+            unit="bytes",
+            usage=unit_to_bytes(self.size),
+            kwargs={
                 "name": self.name,
             },
-            "timestamp": int(timestamp)
-        }]
+            timestamp=timestamp,
+            event_key=event_key,
+        )]
 
     def __str__(self):
         return self.name

@@ -1,11 +1,11 @@
 import logging
-import hashlib
 from django.db import models
 from django.conf import settings
 from django.core.exceptions import ValidationError
 
 from api.utils import validate_json, validate_label, log_app_message
 from api.exceptions import ServiceUnavailable
+from api.usage import build_usage_event
 from scheduler import KubeException
 
 from .base import AuditedModel, DEFAULT_HTTP_PORT, DEFAULT_HTTPS_PORT, handle_k8s_upsert_error
@@ -159,20 +159,20 @@ class Gateway(AuditedModel):
             )
         return super().delete(*args, **kwargs)
 
-    def to_usage(self, timestamp: float):
-        return [{
-            "app_id": str(self.app_id),
-            "workspace": self.app.workspace_id,
-            "name": settings.DRYCC_APP_GATEWAY_CLASS,
-            "type": "gateway",
-            "unit": "number",
-            "usage": 1,
-            "kwargs": {
+    def to_usage(self, timestamp: float, event_key: str | None = None):
+        return [build_usage_event(
+            app_id=str(self.app_id),
+            workspace=self.app.workspace_id,
+            name=settings.DRYCC_APP_GATEWAY_CLASS,
+            type="gateway",
+            unit="number",
+            usage=1,
+            kwargs={
                 "name": self.name,
             },
-            "timestamp": int(timestamp),
-            "identifier": hashlib.md5(self.name.encode("utf-8")).hexdigest(),
-        }]
+            timestamp=timestamp,
+            event_key=event_key,
+        )]
 
     def _check_port(self, port, protocol):
         for item in self.ports:

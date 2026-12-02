@@ -1,8 +1,15 @@
 import math
 import uuid
+from datetime import datetime, timezone
+from unittest import mock
 
-from django.test import SimpleTestCase
+from django.core.management import call_command
+from django.test import SimpleTestCase, override_settings
 
+from api.models.app import App
+from api.models.config import Config
+from api.models.gateway import Gateway
+from api.models.volume import Volume
 from api.usage import build_usage_event
 
 
@@ -132,3 +139,173 @@ class UsageEventTest(SimpleTestCase):
     def test_rejects_unknown_top_level_fields(self):
         with self.assertRaises(TypeError):
             self.build_event(unexpected='value')
+
+    def test_distinct_metric_resources_and_directions_have_distinct_identifiers(self):
+        network = self.build_event(
+            type='network', unit='bytes', name='ingress', kwargs={'pod': 'web-1'})
+        other_pod = self.build_event(
+            type='network', unit='bytes', name='ingress', kwargs={'pod': 'web-2'})
+        egress = self.build_event(
+            type='network', unit='bytes', name='egress', kwargs={'pod': 'web-1'})
+        volume = self.build_event(
+            type='volume', unit='bytes', name='csi', kwargs={'persistentvolumeclaim': 'pvc-1'})
+        other_pvc = self.build_event(
+            type='volume', unit='bytes', name='csi', kwargs={'persistentvolumeclaim': 'pvc-2'})
+
+        self.assertEqual(len({
+            network['identifier'], other_pod['identifier'], egress['identifier'],
+            volume['identifier'], other_pvc['identifier'],
+        }), 5)
+
+
+@override_settings(DRYCC_APP_GATEWAY_CLASS='drycc-gateway')
+class UsageProducerTest(SimpleTestCase):
+
+    def setUp(self):
+        self.app = App(
+            uuid=uuid.UUID('12345678-1234-5678-1234-567812345678'),
+            workspace_id=uuid.UUID('87654321-4321-8765-4321-876543218765'),
+            structure={'web': 2, 'worker': 3},
+        )
+        self.timestamp = 1700001234.75
+        self.hour = 1699999200
+
+    def app_usage(self, app=None, timestamp=None, event_key=None):
+        app = app or self.app
+        timestamp = self.timestamp if timestamp is None else timestamp
+        with mock.patch.object(App, 'config_set') as config_set:
+            config_set.latest.return_value = Config(limits={
+                'web': 'standard-web', 'worker': 'standard-worker',
+            })
+            kwargs = {} if event_key is None else {'event_key': event_key}
+            return app.to_usage(timestamp, **kwargs)
+
+    def test_app_usage_has_exact_canonical_events_per_ptype(self):
+        self.assertEqual(self.app_usage(), [
+            {
+                'app_id': '12345678-1234-5678-1234-567812345678',
+                'workspace': '87654321-4321-8765-4321-876543218765',
+                'name': 'standard-web',
+                'type': 'limits',
+                'unit': 'number',
+                'usage': 2,
+                'kwargs': {'ptype': 'web'},
+                'timestamp': 1700001234,
+                'identifier': 'e1dcfcdd0f1f8b579bb407379d0a19782df5ba9899d73ca65459ce358683b926',
+            },
+            {
+                'app_id': '12345678-1234-5678-1234-567812345678',
+                'workspace': '87654321-4321-8765-4321-876543218765',
+                'name': 'standard-worker',
+                'type': 'limits',
+                'unit': 'number',
+                'usage': 3,
+                'kwargs': {'ptype': 'worker'},
+                'timestamp': 1700001234,
+                'identifier': '1b1c9037d0cc5b61d7c93baf97e835d94c1d3c13850251f40f14354240759d75',
+            },
+        ])
+
+    def test_app_usage_separates_apps_periods_and_real_time_events(self):
+        other_app = App(
+            uuid=uuid.UUID('12345678-1234-5678-1234-567812345679'),
+            workspace_id=self.app.workspace_id,
+            structure=self.app.structure,
+        )
+        original = self.app_usage()[0]
+        other = self.app_usage(app=other_app)[0]
+        next_period = self.app_usage(timestamp=self.timestamp + 3600)[0]
+        first_signal = self.app_usage(event_key=uuid.UUID(int=1).hex)[0]
+        second_signal = self.app_usage(event_key=uuid.UUID(int=2).hex)[0]
+
+        self.assertEqual(len({
+            original['identifier'], other['identifier'], next_period['identifier'],
+            first_signal['identifier'], second_signal['identifier'],
+        }), 5)
+        self.assertEqual(first_signal['timestamp'], 1700001234)
+        self.assertEqual(second_signal['timestamp'], 1700001234)
+
+    def test_volume_usage_has_complete_canonical_identity(self):
+        volume = Volume(app=self.app, name='data', type='csi', size='1G')
+        other_volume = Volume(app=self.app, name='backup', type='csi', size='1G')
+
+        event = volume.to_usage(self.timestamp)[0]
+        other = other_volume.to_usage(self.timestamp)[0]
+        keyed = volume.to_usage(self.timestamp, event_key=uuid.UUID(int=1).hex)[0]
+
+        self.assertEqual(event, {
+            'app_id': '12345678-1234-5678-1234-567812345678',
+            'workspace': '87654321-4321-8765-4321-876543218765',
+            'name': 'csi',
+            'type': 'volume',
+            'unit': 'bytes',
+            'usage': 1073741824,
+            'kwargs': {'name': 'data'},
+            'timestamp': 1700001234,
+            'identifier': '93337a4ae11e867e64d8613ac9a3b0335180af974bf720bcd7323cbd0c08cf34',
+        })
+        self.assertNotEqual(event['identifier'], other['identifier'])
+        self.assertNotEqual(event['identifier'], keyed['identifier'])
+        self.assertEqual(keyed['timestamp'], 1700001234)
+
+    def test_gateway_usage_has_canonical_identity_per_name(self):
+        gateway = Gateway(app=self.app, name='public')
+        other_gateway = Gateway(app=self.app, name='private')
+
+        event = gateway.to_usage(self.timestamp)[0]
+        other = other_gateway.to_usage(self.timestamp)[0]
+        keyed = gateway.to_usage(self.timestamp, event_key=uuid.UUID(int=1).hex)[0]
+
+        self.assertEqual(event, {
+            'app_id': '12345678-1234-5678-1234-567812345678',
+            'workspace': '87654321-4321-8765-4321-876543218765',
+            'name': 'drycc-gateway',
+            'type': 'gateway',
+            'unit': 'number',
+            'usage': 1,
+            'kwargs': {'name': 'public'},
+            'timestamp': 1700001234,
+            'identifier': 'ffdcdf10594006c2cabc1e2bd1a2a2a9a9bf84027471082bd8adb9349a5ca620',
+        })
+        self.assertNotEqual(event['identifier'], other['identifier'])
+        self.assertNotEqual(event['identifier'], keyed['identifier'])
+        self.assertEqual(keyed['timestamp'], 1700001234)
+
+    def test_app_periodic_command_uses_current_hour_boundary(self):
+        module = 'api.management.commands.upload_app_usage'
+        now = datetime.fromtimestamp(self.timestamp, tz=timezone.utc)
+        with mock.patch.object(App, 'config_set') as config_set, \
+                mock.patch.object(App.objects, 'all', return_value=[self.app]), \
+                mock.patch(f'{module}.ManagerAPI') as manager, \
+                mock.patch(f'{module}.timezone.now', return_value=now), \
+                mock.patch(f'{module}.send_usage.apply_async') as send:
+            config_set.latest.return_value = Config(limits={
+                'web': 'standard-web', 'worker': 'standard-worker',
+            })
+            manager.return_value.enabled = True
+            call_command('upload_app_usage')
+
+        events = send.call_args.kwargs['args'][0]
+        self.assertEqual([event['timestamp'] for event in events], [self.hour, self.hour])
+        self.assertEqual([event['identifier'] for event in events], [
+            'cd73a51e9ba5c7c4410b9861a78fb3ffc85f550380b08bc1154d6995d2f6ebfd',
+            '9218cf57dc18179887ac32c5a9b85621effde0938e85afc35d18bc66c12b612f',
+        ])
+
+    def test_gateway_periodic_command_uses_current_hour_boundary(self):
+        module = 'api.management.commands.upload_gateway_usage'
+        gateway = Gateway(app=self.app, name='public')
+        now = datetime.fromtimestamp(self.timestamp, tz=timezone.utc)
+        with mock.patch.object(Gateway.objects, 'all', return_value=[gateway]), \
+                mock.patch(f'{module}.ManagerAPI') as manager, \
+                mock.patch(f'{module}.timezone.now', return_value=now), \
+                mock.patch(f'{module}.send_usage.apply_async') as send:
+            manager.return_value.enabled = True
+            call_command('upload_gateway_usage')
+
+        event = send.call_args.kwargs['args'][0][0]
+        self.assertEqual(event['timestamp'], self.hour)
+        self.assertEqual(
+            event['identifier'],
+            'b05b6be5748030076ebb6cc4971999ba13bc6c1c15bd3e93332cfe154ac48eff',
+        )

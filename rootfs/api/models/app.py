@@ -37,6 +37,7 @@ from rest_framework.exceptions import ValidationError
 
 from api.utils import get_httpclient, dict_diff, get_next_uid, log_app_message
 from api.exceptions import AlreadyExists, Conflict, DryccException, ServiceUnavailable
+from api.usage import build_usage_event
 from api.utils import (
     CacheLock,
     DeployLock,
@@ -1246,25 +1247,23 @@ class AutoscaleMixin(AppBaseMixin):
 class UsageMixin(AppBaseMixin):
     """Mixin for usage reporting."""
 
-    def to_usage(self, timestamp: float):
+    def to_usage(self, timestamp: float, event_key: str | None = None):
         """Generate usage data for billing."""
         usage = []
         config = self.config_set.latest()
         for ptype, scale in self.structure.items():
             plan = config.limits.get(ptype)
-            usage.append(
-                {
-                    "app_id": str(self.uuid),
-                    "workspace": self.workspace_id,
-                    "name": plan,
-                    "type": "limits",
-                    "unit": "number",
-                    "usage": scale,
-                    "kwargs": {"ptype": ptype},
-                    "timestamp": int(timestamp),
-                    "identifier": self.uuid.hex,
-                }
-            )
+            usage.append(build_usage_event(
+                app_id=str(self.uuid),
+                workspace=self.workspace_id,
+                name=plan,
+                type="limits",
+                unit="number",
+                usage=scale,
+                kwargs={"ptype": ptype},
+                timestamp=timestamp,
+                event_key=event_key,
+            ))
         return usage
 
 

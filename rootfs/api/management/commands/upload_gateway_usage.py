@@ -18,6 +18,7 @@ class Command(BaseCommand):
         if ManagerAPI().enabled:
             now = timezone.now()
             start_time, timestamp, task_id = now, int(now.timestamp()), uuid.uuid4().hex
+            timestamp -= timestamp % 3600
             logger.info(f"pushing {task_id} gateways to workflow_manager when {now}")
             gateway_list = []
             for gateway in Gateway.objects.all():
