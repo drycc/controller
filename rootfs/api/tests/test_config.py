@@ -18,6 +18,7 @@ from api.models.config import Config
 from api.serializers import CONFIG_LIMITS_MISMATCH_MSG
 from api.models.build import Build
 from api.models.release import Release
+from api.exceptions import ServiceUnavailable
 
 from api.tests import adapter, DryccTransactionTestCase
 import requests_mock
@@ -484,6 +485,17 @@ class ConfigTest(DryccTransactionTestCase):
             response = self.client.post(url, body)
             self.assertEqual(response.status_code, 201)
             self.assertEqual(values, response.data['values'])
+
+    def test_config_publish_service_unavailable(self, mock_requests):
+        config_count = self.app.config_set.count()
+        with mock.patch('api.models.release.Release.new',
+                        side_effect=ServiceUnavailable('publish unavailable')):
+            response = self.client.post(
+                f'/v2/apps/{self.app.id}/config',
+                {'values': [{'name': 'NEW_URL', 'value': 'http://localhost:8080/',
+                             'group': 'global'}]})
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertEqual(self.app.config_set.count(), config_count)
 
     def test_config_deploy_failure(self, mock_requests):
         """

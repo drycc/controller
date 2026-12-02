@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from django.shortcuts import get_object_or_404
 
 from api import models, serializers
-from api.exceptions import AlreadyExists, DryccException
+from api.exceptions import DryccException
 from api.viewsets import BaseAppViewSet
 
 
@@ -218,11 +218,9 @@ class ConfigViewSet(ReleasableViewSet):
             release = latest_release.new(self.request.user, config=config, build=build)
             if release.build and config.app.appsettings_set.latest().autodeploy:
                 release.deploy(release.ptypes, False)
-        except BaseException as e:
+        except Exception:
             config.delete()
-            if isinstance(e, AlreadyExists):
-                raise
-            raise DryccException(str(e)) from e
+            raise
 
 
 class ReleaseViewSet(AppFilterViewSet):

@@ -4,12 +4,15 @@ Health check views.
 from django.db import connection, Error
 from django.views.generic import View
 from django.http import HttpResponse
+from rest_framework.views import APIView
 
 from api.exceptions import ServiceUnavailable
 
 
-class ReadinessCheckView(View):
+class ReadinessCheckView(APIView):
     """Simple readiness check view to determine DB connection and Migrations."""
+    authentication_classes = []
+    permission_classes = []
     migrations_completed = False
 
     def get(self, request):
