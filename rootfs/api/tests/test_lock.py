@@ -90,6 +90,19 @@ class TestRedisLock(DryccTestCase):
 
         self.assertEqual(cache.get(key), new_lock.value)
 
+    def test_legacy_serialized_ptypes_coexist_during_rolling_upgrade(self):
+        app_id = f"test_legacy_ptypes_{uuid.uuid4().hex}"
+        legacy_key = f"app:deploy:procfile:types:{app_id}"
+        cache.set(legacy_key, ["web", "worker"], timeout=3600)
+        lock = DeployLock(app_id)
+
+        self.assertEqual(lock.locked(["web", "worker"]), [])
+        self.assertTrue(lock.acquire(["worker"]))
+        self.assertEqual(lock.locked(["web", "worker"]), ["worker"])
+        lock.release(["worker"])
+        self.assertEqual(lock.locked(["web", "worker"]), [])
+        self.assertEqual(cache.get(legacy_key), ["web", "worker"])
+
     def test_concurrent_release_and_acquire_do_not_lose_ptypes(self):
         app_id = f"test_concurrent_updates_{uuid.uuid4().hex}"
         lock = DeployLock(app_id)

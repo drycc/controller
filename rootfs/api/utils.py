@@ -351,7 +351,8 @@ class CacheLock(object):
 class DeployLock(CacheLock):
 
     def __init__(self, app_id):
-        self.ptypes_key = f"app:deploy:procfile:types:{app_id}"
+        # Native sets must not reuse pre-upgrade serialized-list keys during a rolling deploy.
+        self.ptypes_key = f"app:deploy:procfile:types:{app_id}:v2"
         super(DeployLock, self).__init__(f"app:deploy:lock:{app_id}")
 
     def locked(self, ptypes):
