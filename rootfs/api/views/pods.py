@@ -1,6 +1,7 @@
 """
 Pod and event views.
 """
+from django.db import transaction
 from rest_framework import status
 from rest_framework.response import Response
 
@@ -31,10 +32,12 @@ class PodViewSet(AppFilterViewSet):
         return Response(pagination, status=status.HTTP_200_OK)
 
     def destroy(self, request, **kwargs):
+        app_id = self.get_app().id
         pod_names = request.data.get("pod_ids")
         pod_names = pod_names.split(",")
         for pod_name in set(pod_names):
-            delete_pod.delay(self.get_app(), **{"pod_name": pod_name})
+            transaction.on_commit(
+                lambda pod_name=pod_name: delete_pod.delay(app_id, pod_name))
         return Response(status=status.HTTP_200_OK)
 
 
@@ -64,7 +67,8 @@ class PtypeViewSet(AppFilterViewSet):
             [ptype for ptype in request.data.get("ptypes", "").split(",") if ptype])
         ptypes = app.check_ptypes(ptypes)
         for ptype in set(ptypes):
-            restart_app.delay(app, **{"type": ptype})
+            transaction.on_commit(
+                lambda ptype=ptype: restart_app.delay(app.id, ptype))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def clean(self, request, *args, **kwargs):
@@ -82,7 +86,8 @@ class PtypeViewSet(AppFilterViewSet):
 
     def scale(self, request, **kwargs):
         app = self.get_app()
-        scale_app.delay(app, request.user, request.data)
+        transaction.on_commit(
+            lambda: scale_app.delay(app.id, request.user.id, request.data))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

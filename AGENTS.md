@@ -493,6 +493,18 @@ Resources are auto-registered and accessible via `scheduler_client.<plural_name>
 - If `makemigrations` fails due to serialization issues (e.g., complex validators), write the migration manually
 - Dependencies: `('api', '0032_previous')`
 
+## Celery Tasks
+
+- Model-backed task payloads contain JSON-compatible IDs and scalars, never Django model
+  instances. Reload models inside the worker so execution uses current database state, and
+  handle reload `DoesNotExist` as a logged terminal outcome rather than a retryable failure.
+- Producers schedule model-backed work with `transaction.on_commit(lambda: task.delay(...))`.
+  Convert sets to lists before dispatch and bind loop variables used by delayed lambdas. In a
+  Django `TestCase`, use `captureOnCommitCallbacks(execute=True)` when the test relies on eager
+  task execution; transaction test cases and autocommit requests need no adapter.
+- Scope reloaded child objects to their reloaded parent, for example
+  `Volume.objects.get(pk=volume_id, app=app)`.
+
 ## Test Conventions
 
 ### Base Classes

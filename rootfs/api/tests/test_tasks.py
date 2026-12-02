@@ -1,0 +1,193 @@
+import uuid
+from unittest import mock
+
+import requests_mock
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.db import transaction
+
+from api.models.app import App
+from api.models.build import Build
+from api.models.release import Release
+from api.models.volume import Volume
+from api.tasks import delete_pod, mount_app, restart_app, run_pipeline, scale_app
+from api.tests import adapter, DryccTransactionTestCase
+
+User = get_user_model()
+
+
+@requests_mock.Mocker(real_http=True, adapter=adapter)
+class TaskTest(DryccTransactionTestCase):
+    fixtures = ['tests.json']
+
+    def setUp(self):
+        self.user = User.objects.get(username='autotest')
+        self.token = self.get_or_create_token(self.user)
+        self.client.credentials(HTTP_AUTHORIZATION='Token ' + self.token)
+        self.app_id = self.create_app()
+        self.app = App.objects.get(id=self.app_id)
+
+    def tearDown(self):
+        cache.clear()
+
+    def assert_task_succeeded(self, result):
+        self.assertTrue(result.successful(), result.result)
+
+    def test_scale_app_reloads_current_models(self, mock_requests):
+        App.objects.filter(id=self.app_id).update(structure={'web': 4})
+        with mock.patch.object(App, 'scale', autospec=True) as scale:
+            result = scale_app.apply(args=(self.app_id, self.user.id, {'web': 2}))
+
+        self.assert_task_succeeded(result)
+        app, user, structure = scale.call_args.args
+        self.assertIsNot(app, self.app)
+        self.assertEqual(app.id, self.app_id)
+        self.assertEqual(app.structure, {'web': 4})
+        self.assertIsNot(user, self.user)
+        self.assertEqual(user.pk, self.user.pk)
+        self.assertEqual(structure, {'web': 2})
+
+    def test_run_pipeline_reloads_current_release(self, mock_requests):
+        release = self.app.release_set.latest()
+        Release.objects.filter(pk=release.pk).update(summary='current summary')
+        with mock.patch.object(App, 'pipeline', autospec=True) as pipeline:
+            result = run_pipeline.apply(args=(str(release.pk), ['web'], True))
+
+        self.assert_task_succeeded(result)
+        app, loaded_release, ptypes, force_deploy = pipeline.call_args.args
+        self.assertEqual(app.id, self.app_id)
+        self.assertIsNot(loaded_release, release)
+        self.assertEqual(loaded_release.pk, release.pk)
+        self.assertEqual(loaded_release.summary, 'current summary')
+        self.assertEqual(ptypes, ['web'])
+        self.assertIs(force_deploy, True)
+
+    def test_restart_app_reloads_current_app(self, mock_requests):
+        App.objects.filter(id=self.app_id).update(structure={'web': 2})
+        with mock.patch.object(App, 'restart', autospec=True) as restart:
+            result = restart_app.apply(args=(self.app_id, 'web'))
+
+        self.assert_task_succeeded(result)
+        app = restart.call_args.args[0]
+        self.assertIsNot(app, self.app)
+        self.assertEqual(app.structure, {'web': 2})
+        self.assertEqual(restart.call_args.kwargs, {'type': 'web'})
+
+    def test_delete_pod_uses_ids(self, mock_requests):
+        with mock.patch.object(App, 'delete_pod', autospec=True) as delete:
+            result = delete_pod.apply(args=(self.app_id, 'web-pod'))
+
+        self.assert_task_succeeded(result)
+        app = delete.call_args.args[0]
+        self.assertEqual(app.id, self.app_id)
+        self.assertEqual(delete.call_args.kwargs, {'pod_name': 'web-pod'})
+
+    def test_mount_app_reloads_models_and_merges_path(self, mock_requests):
+        App.objects.filter(id=self.app_id).update(structure={'web': 2, 'worker': 1})
+        volume = Volume.objects.create(app=self.app, name='myvolume', size='500G')
+        with mock.patch.object(App, 'mount', autospec=True) as mount:
+            result = mount_app.apply(args=(
+                self.app_id, self.user.id, str(volume.pk), {'web': '/data'}))
+
+        self.assert_task_succeeded(result)
+        volume.refresh_from_db()
+        self.assertEqual(volume.path, {'web': '/data'})
+        app, user, mounted_volume, structure = mount.call_args.args
+        self.assertEqual(app.structure, {'web': 2, 'worker': 1})
+        self.assertEqual(user.pk, self.user.pk)
+        self.assertEqual(mounted_volume.pk, volume.pk)
+        self.assertEqual(structure, {'web': 2})
+
+    def test_missing_objects_are_terminal(self, mock_requests):
+        missing_id = str(uuid.uuid4())
+        cases = [
+            ('scale app', scale_app, (missing_id, self.user.id, {})),
+            ('scale user', scale_app, (self.app_id, 999999, {})),
+            ('pipeline release', run_pipeline, (missing_id, None, False)),
+            ('restart app', restart_app, (missing_id, 'web')),
+            ('delete app', delete_pod, (missing_id, 'web-pod')),
+            ('mount app', mount_app, (missing_id, self.user.id, missing_id, {})),
+            ('mount user', mount_app, (self.app_id, 999999, missing_id, {})),
+            ('mount volume', mount_app, (self.app_id, self.user.id, missing_id, {})),
+        ]
+        for name, task, args in cases:
+            with self.subTest(name=name):
+                with mock.patch('api.tasks.logger.warning') as warning:
+                    result = task.apply(args=args)
+                self.assert_task_succeeded(result)
+                warning.assert_called_once()
+
+    def test_mount_app_rejects_volume_from_another_app(self, mock_requests):
+        other_app = App.objects.get(id=self.create_app())
+        volume = Volume.objects.create(app=other_app, name='myvolume', size='500G')
+        with mock.patch.object(App, 'mount', autospec=True) as mount:
+            with mock.patch('api.tasks.logger.warning') as warning:
+                result = mount_app.apply(args=(
+                    self.app_id, self.user.id, str(volume.pk), {'web': '/data'}))
+
+        self.assert_task_succeeded(result)
+        warning.assert_called_once()
+        mount.assert_not_called()
+        volume.refresh_from_db()
+        self.assertEqual(volume.path, {})
+
+    def test_pod_views_schedule_ids_after_commit(self, mock_requests):
+        App.objects.filter(id=self.app_id).update(structure={'web': 1})
+        with mock.patch('api.views.pods.scale_app.delay') as scale_delay, \
+                mock.patch('api.views.pods.restart_app.delay') as restart_delay, \
+                mock.patch('api.views.pods.delete_pod.delay') as delete_delay:
+            with transaction.atomic():
+                response = self.client.post(
+                    f'/v2/apps/{self.app_id}/ptypes/scale', {'web': 2}, format='json')
+                self.assertEqual(response.status_code, 204, response.data)
+                scale_delay.assert_not_called()
+            scale_delay.assert_called_once_with(self.app_id, self.user.id, {'web': 2})
+
+            with transaction.atomic():
+                response = self.client.post(
+                    f'/v2/apps/{self.app_id}/ptypes/restart', {'ptypes': 'web'}, format='json')
+                self.assertEqual(response.status_code, 204, response.data)
+                restart_delay.assert_not_called()
+            restart_delay.assert_called_once_with(self.app_id, 'web')
+
+            with transaction.atomic():
+                response = self.client.delete(
+                    f'/v2/apps/{self.app_id}/pods/', {'pod_ids': 'web-pod'}, format='json')
+                self.assertEqual(response.status_code, 200, response.data)
+                delete_delay.assert_not_called()
+            delete_delay.assert_called_once_with(self.app_id, 'web-pod')
+
+    def test_volume_view_schedules_ids_after_commit(self, mock_requests):
+        App.objects.filter(id=self.app_id).update(structure={'web': 1})
+        volume = Volume.objects.create(app=self.app, name='myvolume', size='500G')
+        with mock.patch('api.views.volume.mount_app.delay') as mount_delay:
+            with transaction.atomic():
+                response = self.client.patch(
+                    f'/v2/apps/{self.app_id}/volumes/myvolume/path',
+                    {'path': {'web': '/data'}}, format='json')
+                self.assertEqual(response.status_code, 200, response.data)
+                mount_delay.assert_not_called()
+            mount_delay.assert_called_once_with(
+                self.app_id, self.user.id, str(volume.pk), {'web': '/data'})
+
+    def test_release_deploy_schedules_json_arguments_after_commit(self, mock_requests):
+        build = Build.objects.create(
+            app=self.app,
+            image='autotest/example',
+            stack='heroku-18',
+            sha='a' * 40,
+            procfile={'web': 'node server.js', 'worker': 'node worker.js'},
+        )
+        release = Release.objects.create(
+            version=2, app=self.app, config=self.app.config_set.latest(), build=build)
+        with mock.patch('api.models.release.run_pipeline.delay') as pipeline_delay:
+            with transaction.atomic():
+                release.deploy(ptypes={'web', 'worker'}, force_deploy=True)
+                pipeline_delay.assert_not_called()
+
+        pipeline_delay.assert_called_once()
+        release_id, ptypes, force_deploy = pipeline_delay.call_args.args
+        self.assertEqual(release_id, str(release.pk))
+        self.assertIsInstance(ptypes, list)
+        self.assertEqual(set(ptypes), {'web', 'worker'})
+        self.assertIs(force_deploy, True)

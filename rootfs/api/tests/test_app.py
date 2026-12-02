@@ -625,7 +625,8 @@ class AppTest(DryccTestCase):
         # deploy app to get verification
         url = "/v2/apps/{}/build".format(app_id)
         body = {'image': 'autotest/example', 'stack': 'container'}
-        response = self.client.post(url, body)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, body)
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data['image'], body['image'])
 
@@ -659,7 +660,8 @@ class AppTest(DryccTestCase):
         # deploy app to get verification
         url = "/v2/apps/{}/build".format(app_id)
         body = {'image': 'autotest/example', 'stack': 'container'}
-        response = self.client.post(url, body)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, body)
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data['image'], body['image'])
 
@@ -683,7 +685,8 @@ class AppTest(DryccTestCase):
         # deploy app to get verification
         url = "/v2/apps/{}/build".format(app_id)
         body = {'image': 'autotest/example', 'stack': 'container'}
-        response = self.client.post(url, body)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, body)
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data['image'], body['image'])
 
@@ -771,7 +774,8 @@ class AppTest(DryccTestCase):
             app.build_env_vars(app.release_set.latest(), PTYPE_WEB)
         data = {'image': 'autotest/example', 'stack': 'heroku-18'}
         url = f"/v2/apps/{app.id}/build"
-        response = self.client.post(url, data)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, data)
         self.assertEqual(response.status_code, 201, response.data)
         time_created = app.release_set.latest().created
         self.assertEqual(
@@ -787,7 +791,8 @@ class AppTest(DryccTestCase):
                     settings.DRYCC_DATETIME_FORMAT))
             })
         data['sha'] = 'abc1234'
-        response = self.client.post(url, data)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, data)
         self.assertEqual(response.status_code, 201, response.data)
         time_created = app.release_set.latest().created
         self.assertEqual(
@@ -808,7 +813,8 @@ class AppTest(DryccTestCase):
         app.save()
         data = {'image': 'autotest/example', 'stack': 'container'}
         url = f"/v2/apps/{app.id}/build"
-        response = self.client.post(url, data)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, data)
         self.assertEqual(response.status_code, 201, response.data)
         # Set some app settings
         url = f"/v2/apps/{app.id}/config"
@@ -822,7 +828,8 @@ class AppTest(DryccTestCase):
                 },
             ],
         }
-        response = self.client.post(url, body)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, body)
         self.assertEqual(response.status_code, 201, response.data)
         # Gather app settings
         s = app.gather_app_settings(

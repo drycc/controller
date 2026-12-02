@@ -2,7 +2,7 @@ import logging
 
 from datetime import datetime, timezone
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Q
 from django.contrib.auth import get_user_model
 from django.db.models import F, Func, Value, JSONField
@@ -204,7 +204,8 @@ class Release(UuidAuditedModel):
         lock = DeployLock(self.app.pk)
         if not lock.acquire(ptypes, force=force_deploy):
             raise DryccException(f"{msg}: {lock.locked(ptypes)}")
-        run_pipeline.delay(self, ptypes, force_deploy)
+        transaction.on_commit(lambda: run_pipeline.delay(
+            str(self.pk), list(ptypes) if ptypes is not None else None, force_deploy))
 
     @classmethod
     def latest(cls, app, state=None, exclude_pk=None):

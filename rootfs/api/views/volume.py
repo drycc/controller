@@ -1,6 +1,7 @@
 """
 Volume views.
 """
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.response import Response
@@ -58,6 +59,7 @@ class AppVolumesViewSet(AppFilterViewSet):
         volume.check_path(path)
 
         app = self.get_app()
-        mount_app.delay(app, self.request.user, volume, path)
+        transaction.on_commit(lambda: mount_app.delay(
+            app.id, self.request.user.id, str(volume.pk), path))
         serializer = self.get_serializer(volume, many=False)
         return Response(serializer.data)
