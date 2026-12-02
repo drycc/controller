@@ -27,12 +27,11 @@ class GatewayViewSet(AppFilterViewSet):
         serializer = self.get_serializer(instance=gateway, data=request.data)
         serializer.is_valid(raise_exception=True)
         if not serializer.validated_data["ports"]:
-            if gateway.pk:
+            if gateway is not None:
                 gateway.delete()
             return Response(status=status.HTTP_204_NO_CONTENT)
 
         gateway = serializer.save(app=self.get_app(), name=name)
-        gateway.save()
         http_status = (
             status.HTTP_201_CREATED if created else status.HTTP_200_OK)
         return Response(self.get_serializer(gateway).data, status=http_status)
@@ -56,7 +55,6 @@ class RouteViewSet(AppFilterViewSet):
         serializer = self.get_serializer(instance=route, data=request.data)
         serializer.is_valid(raise_exception=True)
         route = serializer.save(app=self.get_app(), name=name)
-        route.save()
         http_status = (
             status.HTTP_201_CREATED if created else status.HTTP_200_OK)
         return Response(self.get_serializer(route).data, status=http_status)

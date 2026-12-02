@@ -2,6 +2,7 @@ import os
 import json
 import string
 import random
+from unittest import mock
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from jsonschema.exceptions import ValidationError
@@ -134,6 +135,25 @@ class GatewayTest(BaseGatewayTest):
         self.create_gateway(app_id, 'bing-gateway', 8000, "HTTP")
         response = self.client.get('/v2/apps/{}/gateways/'.format(app_id))
         self.assertEqual(response.data["count"], 1, response.data)
+
+    def test_create_gateway_with_empty_ports(self):
+        app_id = self.create_app()
+        self.client.raise_request_exception = False
+        response = self.client.put(
+            f'/v2/apps/{app_id}/gateways/empty-gateway/',
+            {'name': 'empty-gateway', 'ports': []},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 204, response.content)
+        gateway = Gateway.objects.filter(app__id=app_id, name='empty-gateway')
+        self.assertFalse(gateway.exists())
+
+    def test_gateway_upsert_refreshes_k8s_once(self):
+        app_id = self.create_app()
+        with mock.patch.object(
+                Gateway, 'refresh_to_k8s', autospec=True) as refresh:
+            self.create_gateway(app_id, 'bing-gateway', 8000, 'HTTP')
+        self.assertEqual(refresh.call_count, 1)
 
     def test_add_gateway_port(self):
         app_id = self.create_app()
@@ -352,6 +372,12 @@ class RouteTest(BaseGatewayTest):
         )
         self.assertEqual(response.status_code, 201, response.data)
         return ptype, port, route_name
+
+    def test_route_upsert_refreshes_k8s_once(self):
+        app_id = self.create_app()
+        with mock.patch.object(Route, 'refresh_to_k8s', autospec=True) as refresh:
+            self.create_route(app_id)
+        self.assertEqual(refresh.call_count, 1)
 
     def test_create_route(self):
         app_id = self.create_app()
