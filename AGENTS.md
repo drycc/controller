@@ -157,8 +157,10 @@ class MyModel(UuidAuditedModel):
 ### App Networking Refresh
 
 - `App.refresh_networking()` is the single entry point for signal-driven TLS, certificate,
-  Gateway, and Route synchronization. Signals declare the changed resource categories; they
-  must not save related resources to orchestrate refreshes.
+  Gateway, and Route synchronization. Signals declare the changed resource categories and
+  schedule the refresh with `transaction.on_commit()`; they must not save related resources
+  to orchestrate refreshes or expose uncommitted state to Kubernetes. Django `TestCase`
+  tests use `captureOnCommitCallbacks(execute=True)` when they depend on these refreshes.
 - The entry point loads one snapshot of TLS, Domains with Certificates, Services, Gateways, and
   Routes. Networking model methods consume the matching `networking_*` properties so listener
   and route rendering does not repeat relation queries.

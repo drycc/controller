@@ -246,18 +246,21 @@ class DomainTest(DryccTestCase):
             ports=[{'port': 80, 'protocol': 'HTTP'}],
         )
         url = f'/v2/apps/{self.app_id}/domains'
-        response = self.client.post(
-            url, {'domain': 'first.example.com', 'ptype': PTYPE_WEB})
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                url, {'domain': 'first.example.com', 'ptype': PTYPE_WEB})
         self.assertEqual(response.status_code, 201, response.data)
 
-        response = self.client.post(
-            f'/v2/apps/{self.app_id}/tls', {'certs_auto_enabled': True})
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                f'/v2/apps/{self.app_id}/tls', {'certs_auto_enabled': True})
         self.assertEqual(response.status_code, 201, response.data)
         gateway = Gateway.objects.get(app=app, name=self.app_id)
         self.assertIn({'port': 443, 'protocol': 'HTTPS'}, gateway.ports)
 
-        response = self.client.post(
-            url, {'domain': 'second.example.com', 'ptype': PTYPE_WEB})
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                url, {'domain': 'second.example.com', 'ptype': PTYPE_WEB})
         self.assertEqual(response.status_code, 201, response.data)
         certificate = app.scheduler.certificate.get(
             self.app_id, f'{self.app_id}-auto-tls').json()
@@ -266,7 +269,8 @@ class DomainTest(DryccTestCase):
             ['first.example.com', 'second.example.com'],
         )
 
-        response = self.client.delete(f'{url}/first.example.com')
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.delete(f'{url}/first.example.com')
         self.assertEqual(response.status_code, 204, response.data)
         certificate = app.scheduler.certificate.get(
             self.app_id, f'{self.app_id}-auto-tls').json()

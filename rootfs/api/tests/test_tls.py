@@ -4,10 +4,12 @@ import requests_mock
 
 from django.core.cache import cache
 from django.contrib.auth import get_user_model
+from django.db import transaction
 
 from api.exceptions import ServiceUnavailable
 from api.models.app import App
 from api.models.base import PTYPE_WEB
+from api.models.domain import Domain
 from api.models.tls import TLS
 from api.tests import adapter, DryccTransactionTestCase
 from scheduler import KubeException, KubeHTTPException
@@ -117,6 +119,26 @@ class TestTLS(DryccTransactionTestCase):
             f'/v2/apps/{app_id}/tls',
             data)
         self.assertEqual(response.status_code, 400, response.data)
+
+    def test_tls_rollback_does_not_change_certificate(self, mock_requests):
+        app_id = self.create_app()
+        app = App.objects.get(id=app_id)
+        Domain.objects.create(
+            app=app, domain='test-domain.example.com', ptype=PTYPE_WEB)
+        self.change_certs_auto(app_id, True)
+
+        with self.assertRaises(RuntimeError):
+            with transaction.atomic():
+                response = self.client.post(
+                    f'/v2/apps/{app_id}/tls', {'certs_auto_enabled': False})
+                self.assertEqual(response.status_code, 201, response.data)
+                raise RuntimeError('force rollback')
+
+        certificate = app.scheduler.certificate.get(app_id, f'{app_id}-auto-tls')
+        self.assertEqual(certificate.status_code, 200)
+        self.assertEqual(
+            certificate.json()['spec']['dnsNames'], ['test-domain.example.com'])
+        self.assertTrue(app.tls_set.latest().certs_auto_enabled)
 
     def test_tls_events(self, mock_requests):
         app_id = self.create_app()

@@ -90,6 +90,7 @@ class AppSettings(UuidAuditedModel):
             setattr(self, 'autoscale', data)
         elif data != new:
             for proc, scale in new.items():
+                self.app.validate_autoscale(proc, scale)
                 if scale is None:
                     # error if unsetting non-existing key
                     if proc not in data:
@@ -98,10 +99,6 @@ class AppSettings(UuidAuditedModel):
                 else:
                     data[proc] = scale
             setattr(self, 'autoscale', data)
-
-            # only apply new items
-            for proc, scale in new.items():
-                self.app.autoscale(proc, scale)
 
             # if the autoscale information changed, log the dict diff
             changes = []
@@ -117,6 +114,7 @@ class AppSettings(UuidAuditedModel):
             changes = ', '.join(i for i in (added, changed, deleted) if i)
             if changes:
                 self.summary += ["{} {}".format(self.app.workspace.id, changes)]
+            return new
 
     def _update_label(self, previous_settings):
         data = getattr(previous_settings, 'label', {}).copy()
@@ -158,14 +156,17 @@ class AppSettings(UuidAuditedModel):
         except AppSettings.DoesNotExist:
             pass
         update_fields = ["routable", "autodeploy", "autorollback", "autoscale", "label"]
+        autoscale_changes = {}
         try:
             for field in update_fields:
                 if ignore_update_fields is None or field not in ignore_update_fields:
-                    getattr(
+                    changes = getattr(
                         self,
                         "_update_%s" % field,
                         partial(self._update_field, field)
                     )(previous_settings)
+                    if field == 'autoscale':
+                        autoscale_changes = changes or {}
         except (UnprocessableEntity, NotFound):
             raise
         except Exception as e:
@@ -176,5 +177,7 @@ class AppSettings(UuidAuditedModel):
             self.delete()
             raise AlreadyExists("{} changed nothing".format(self.app.workspace.id))
         super(AppSettings, self).save(**kwargs)
+        for proc, scale in autoscale_changes.items():
+            transaction.on_commit(partial(self.app.autoscale, proc, scale))
         summary = ' '.join(self.summary)
         self.log('summary of app setting changes: {}'.format(summary), logging.DEBUG)

@@ -45,12 +45,10 @@ class Volume(UuidAuditedModel):
 
     @transaction.atomic
     def save(self, *args, **kwargs):
-        # Attach volume, updates k8s
-        self.save_to_k8s()
-        # check path
         self.check_path()
-        # Save to DB
-        return super(Volume, self).save(*args, **kwargs)
+        result = super(Volume, self).save(*args, **kwargs)
+        transaction.on_commit(self.save_to_k8s)
+        return result
 
     @transaction.atomic
     def delete(self, *args, **kwargs):

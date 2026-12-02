@@ -149,6 +149,29 @@ class VolumeTest(DryccTransactionTestCase):
                         refresh()
                     resource.create.assert_called_once()
 
+    def test_conflicting_path_does_not_write_kubernetes(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        with (
+            self.settings(DRYCC_VOLUME_TEMPLATE='{"spec": {"csi": {}}}'),
+            mock.patch('scheduler.resources.pv.PersistentVolume.create') as pv_create,
+            mock.patch('scheduler.resources.pv.PersistentVolume.patch') as pv_patch,
+            mock.patch('scheduler.resources.pvc.PersistentVolumeClaim.create') as pvc_create,
+            mock.patch('scheduler.resources.pvc.PersistentVolumeClaim.patch') as pvc_patch,
+        ):
+            Volume.objects.create(
+                app=app, name='myvolume', size='500G', path={'web': '/data'})
+            volume = Volume(
+                app=app, name='conflicting', size='500G', path={'web': '/data'})
+            for write in (pv_create, pv_patch, pvc_create, pvc_patch):
+                write.reset_mock()
+
+            with self.assertRaises(DryccException):
+                volume.save()
+
+            for write in (pv_create, pv_patch, pvc_create, pvc_patch):
+                write.assert_not_called()
+        self.assertFalse(Volume.objects.filter(app=app, name=volume.name).exists())
+
     def test_volume_expand_archived_app(self, mock_requests):
         response = self.client.post(
             '/v2/apps/{}/volumes'.format(self.app_id),

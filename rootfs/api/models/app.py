@@ -1341,10 +1341,19 @@ class ConfigMixin(AppBaseMixin):
 class AutoscaleMixin(AppBaseMixin):
     """Mixin for autoscaling operations."""
 
-    def autoscale(self, proc_type, autoscale):
-        """Set autoscale rules for the application."""
+    def validate_autoscale(self, proc_type, autoscale):
+        """Validate autoscale rules without changing Kubernetes."""
         if proc_type == PTYPE_RUN:
             raise DryccException("Cannot set autoscale for reserved types, procfile type is: run")
+        if autoscale is not None:
+            name = "{}-{}".format(self.id, proc_type)
+            target = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name}}
+            self.scheduler.hpa.manifest(
+                self.id, name, app_type=proc_type, target=target, **autoscale)
+
+    def autoscale(self, proc_type, autoscale):
+        """Set autoscale rules for the application."""
+        self.validate_autoscale(proc_type, autoscale)
         name = "{}-{}".format(self.id, proc_type)
         target = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name}}
         try:

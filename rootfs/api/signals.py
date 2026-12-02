@@ -4,12 +4,14 @@
 import hashlib
 import hmac
 import logging
+from functools import partial
 import time
 import urllib.parse
 import uuid
 
 import requests
 from django.conf import settings
+from django.db import transaction
 from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 from django.contrib.auth import get_user_model
@@ -31,6 +33,10 @@ from api.models.workspace import WorkspaceInvitation
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
+
+
+def _refresh_networking_on_commit(app, **changes):
+    transaction.on_commit(partial(app.refresh_networking, **changes))
 
 
 def _log_instance_created(**kwargs):
@@ -152,7 +158,8 @@ def tls_changed_handle(sender, instance: TLS, created=False, update_fields=None,
     https_enforced = created or bool(update_fields and "https_enforced" in update_fields)
     certificates = created or bool(update_fields and "certs_auto_enabled" in update_fields)
     if issuer or https_enforced or certificates:
-        instance.app.refresh_networking(
+        _refresh_networking_on_commit(
+            instance.app,
             issuer=issuer,
             certificate=certificates,
             gateways=certificates,
@@ -171,27 +178,28 @@ def user_changed_handle(sender, instance: User, created=False, update_fields=Non
 def gateway_changed_handle(
         sender, instance: Gateway, created=False, update_fields=None, **kwargs):
     if created or (not created and update_fields is None):  # create or full update
-        instance.app.refresh_networking(certificate=True, routes=True)
+        _refresh_networking_on_commit(instance.app, certificate=True, routes=True)
 
 
 @receiver(post_delete, sender=Gateway)
 def gateway_deleted_handle(sender, instance: Gateway, **kwargs):
     if isinstance(kwargs.get('origin'), App):
         return
-    instance.app.refresh_networking(issuer=True, routes=True)
+    _refresh_networking_on_commit(instance.app, issuer=True, routes=True)
 
 
 @receiver(signal=[post_save, post_delete], sender=Service)
 def service_changed_handle(
         sender, instance: Service, created=False, update_fields=None, **kwargs):
     if kwargs['signal'] == post_delete:
-        instance.app.refresh_networking(routes=True, prune_routes=True)
+        _refresh_networking_on_commit(instance.app, routes=True, prune_routes=True)
 
 
 @receiver(signal=[post_save, post_delete], sender=Domain)
 def domain_changed_handle(
         sender, instance: Domain, created=False, update_fields=None, **kwargs):
-    instance.app.refresh_networking(certificate=True, gateways=True, routes=True)
+    _refresh_networking_on_commit(
+        instance.app, certificate=True, gateways=True, routes=True)
 
 
 @receiver(signal=[post_save, post_delete], sender=AppSettings)
@@ -199,7 +207,8 @@ def appsettings_changed_handle(
         sender, instance: AppSettings, created=False, update_fields=None, **kwargs):
     prev_settings = instance.previous()
     if prev_settings and prev_settings.routable != instance.routable:
-        instance.app.refresh_networking(routes=True, routable=instance.routable)
+        _refresh_networking_on_commit(
+            instance.app, routes=True, routable=instance.routable)
 
 
 @receiver(post_save, sender=Config)
