@@ -495,12 +495,7 @@ class Route(AuditedModel):
                 f'Kubernetes {self.kind.lower()} could not be created') from e
 
     def _get_all_parent_refs(self):
-        parent_ref_names = {item["name"] for item in self.parent_refs}
-        gateways = {
-            gateway.name: gateway
-            for gateway in self.app.networking_gateways
-            if gateway.name in parent_ref_names
-        }
+        gateways = self._matching_gateways()
         service_ptypes = {service.ptype for service in self.services}
         domains = [
             domain for domain in self.app.networking_domains
@@ -509,38 +504,50 @@ class Route(AuditedModel):
         parent_refs, http_parent_refs = [], []
         for item in self.parent_refs:
             gateway_name, gateway_port = item["name"], item["port"]
-            if gateway_name not in gateways:
+            gateway = gateways.get(gateway_name)
+            if gateway is None:
                 continue
-            gateway = gateways[gateway_name]
             for port_info in gateway.ports:
                 port, protocol = port_info["port"], port_info["protocol"]
                 if port != gateway_port or self.kind.split("Route")[0] not in protocol:
                     continue
                 if protocol in HOSTNAME_PROTOCOLS and domains:
-                    listener_set_name = gateway._listener_set_name(protocol, port)
-                    for domain in domains:
-                        ref = {
-                            "group": "gateway.networking.k8s.io",
-                            "kind": "ListenerSet",
-                            "name": listener_set_name,
-                            "sectionName": gateway._listener_entry_name(domain.domain),
-                        }
-                        if protocol == "HTTP" and port == DEFAULT_HTTP_PORT:
-                            http_parent_refs.append(ref)
-                        else:
-                            parent_refs.append(ref)
+                    refs = self._listener_set_parent_refs(gateway, protocol, port, domains)
                 else:
-                    ref = {
-                        "group": "gateway.networking.k8s.io",
-                        "kind": "Gateway",
-                        "name": gateway_name,
-                        "sectionName": f"{protocol.lower()}-{port}",
-                    }
-                    if protocol == "HTTP" and port == DEFAULT_HTTP_PORT:
-                        http_parent_refs.append(ref)
-                    else:
-                        parent_refs.append(ref)
+                    refs = [self._gateway_parent_ref(gateway_name, protocol, port)]
+                target = http_parent_refs if (
+                    protocol == "HTTP" and port == DEFAULT_HTTP_PORT) else parent_refs
+                target.extend(refs)
         return parent_refs, http_parent_refs
+
+    def _matching_gateways(self):
+        parent_ref_names = {item["name"] for item in self.parent_refs}
+        return {
+            gateway.name: gateway
+            for gateway in self.app.networking_gateways
+            if gateway.name in parent_ref_names
+        }
+
+    def _listener_set_parent_refs(self, gateway, protocol, port, domains):
+        listener_set_name = gateway._listener_set_name(protocol, port)
+        return [
+            {
+                "group": "gateway.networking.k8s.io",
+                "kind": "ListenerSet",
+                "name": listener_set_name,
+                "sectionName": gateway._listener_entry_name(domain.domain),
+            }
+            for domain in domains
+        ]
+
+    @staticmethod
+    def _gateway_parent_ref(gateway_name, protocol, port):
+        return {
+            "group": "gateway.networking.k8s.io",
+            "kind": "Gateway",
+            "name": gateway_name,
+            "sectionName": f"{protocol.lower()}-{port}",
+        }
 
     class Meta:
         get_latest_by = 'created'

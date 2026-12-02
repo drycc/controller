@@ -274,20 +274,26 @@ class Config(UuidAuditedModel):
                         '{} does not exist under {}'.format(ptype, 'tags'))
                 data.pop(ptype)
             else:
-                if not self.scheduler.node.get(labels=values).json()['items']:
-                    labels = ['{}={}'.format(key, value) for key, value in values.items()]
-                    message = 'No nodes matched the provided labels: {}'.format(', '.join(labels))
-                    # Find out if there are any other tags around
-                    old_tags = previous_config.tags.get(ptype, {})
-                    if old_tags:
-                        old = ['{}={}'.format(key, value) for key, value in old_tags.items()]
-                        new = set(labels) - set(old)
-                        if new:
-                            message += ' - Addition of {} is the cause'.format(', '.join(new))
-                    raise DryccException(message)
+                self._validate_node_tags(previous_config, ptype, values)
                 data[ptype] = self._merge_data(
                     'tags', data.get(ptype, {}), values)
         setattr(self, 'tags', data)
+
+    def _validate_node_tags(self, previous_config, ptype, values):
+        if self.scheduler.node.get(labels=values).json()['items']:
+            return
+        labels = ['{}={}'.format(key, value) for key, value in values.items()]
+        raise DryccException(self._node_tags_error_message(previous_config, ptype, labels))
+
+    def _node_tags_error_message(self, previous_config, ptype, labels):
+        message = 'No nodes matched the provided labels: {}'.format(', '.join(labels))
+        old_tags = previous_config.tags.get(ptype, {})
+        if old_tags:
+            old = ['{}={}'.format(key, value) for key, value in old_tags.items()]
+            new = set(labels) - set(old)
+            if new:
+                message += ' - Addition of {} is the cause'.format(', '.join(new))
+        return message
 
     def _update_limits(self, previous_config, replace_ptypes=[]):
         data = {

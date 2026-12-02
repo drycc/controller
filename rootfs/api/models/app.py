@@ -398,46 +398,60 @@ class DeployMixin(AppBaseMixin):
         """Execute pipeline for a release."""
         prefix = f"[pipeline] release {release.version_name}"
         try:
-            if release is not None and release.build is not None:
-                if release.build.dryccfile:
-                    for run in release.get_runners(ptypes):
-                        self.log(f"{prefix} starts running pipeline.run {run['image']}")
-                        job_name = self.run(
-                            self.get_system_actor(),
-                            run["image"],
-                            command=run["command"],
-                            args=run["args"],
-                            timeout=run["timeout"],
-                            expires=run["timeout"],
-                            envs=self.build_env_vars(release, run["ptype"]),
-                        )
-                        state, labels = "initializing", {"job-name": job_name}
-                        for count, state in enumerate(
-                            self.scheduler.pod.watch(
-                                self.id, labels, settings.DRYCC_PILELINE_RUN_TIMEOUT
-                            )
-                        ):
-                            self.log(f"{prefix} waiting for pipeline.run: {state} * {count}")
-                        if state != "down":
-                            raise DryccException(f"pipeline run state error: {state}")
-                self.log(f"{prefix} starts running...")
-                rollback_on_failure = self.appsettings_set.latest().autorollback
-                if not rollback_on_failure:
-                    self.log(f"{prefix} deploy do not rollback on failure")
-                self.deploy(release, ptypes, force_deploy, rollback_on_failure)
-
+            self._run_pipeline_jobs(release, ptypes, force_deploy, prefix)
             release.state, release.failed = "succeed", False
             ptypes = list(ptypes) if ptypes is not None else ptypes
-            release.add_condition(state="succeed", action="pipeline", ptypes=ptypes)
+            self._record_pipeline_result(release, ptypes)
         except Exception as e:
             release.failed, release.state, msg = True, "crashed", f"{type(e).__name__}: {e}"
             ptypes = list(ptypes) if ptypes is not None else ptypes
-            release.add_condition(state="crashed", action="pipeline", ptypes=ptypes, exception=msg)
+            self._record_pipeline_result(release, ptypes, msg)
             self.log(f"{prefix} pipeline runtime error, {msg}", logging.ERROR)
         finally:
             DeployLock(self.pk).release(ptypes)
             release.save(update_fields=["state", "failed"])
         self.log(f"{prefix} run completed...")
+
+    def _run_pipeline_jobs(self, release, ptypes, force_deploy, prefix):
+        if release is None or release.build is None:
+            return
+        if release.build.dryccfile:
+            for run in release.get_runners(ptypes):
+                self.log(f"{prefix} starts running pipeline.run {run['image']}")
+                job_name = self.run(
+                    self.get_system_actor(),
+                    run["image"],
+                    command=run["command"],
+                    args=run["args"],
+                    timeout=run["timeout"],
+                    expires=run["timeout"],
+                    envs=self.build_env_vars(release, run["ptype"]),
+                )
+                self._wait_for_pipeline_job(job_name, prefix)
+        self.log(f"{prefix} starts running...")
+        rollback_on_failure = self.appsettings_set.latest().autorollback
+        if not rollback_on_failure:
+            self.log(f"{prefix} deploy do not rollback on failure")
+        self.deploy(release, ptypes, force_deploy, rollback_on_failure)
+
+    def _wait_for_pipeline_job(self, job_name, prefix):
+        state, labels = "initializing", {"job-name": job_name}
+        for count, state in enumerate(
+            self.scheduler.pod.watch(
+                self.id, labels, settings.DRYCC_PILELINE_RUN_TIMEOUT
+            )
+        ):
+            self.log(f"{prefix} waiting for pipeline.run: {state} * {count}")
+        if state != "down":
+            raise DryccException(f"pipeline run state error: {state}")
+
+    @staticmethod
+    def _record_pipeline_result(release, ptypes, exception=None):
+        if exception is None:
+            release.add_condition(state="succeed", action="pipeline", ptypes=ptypes)
+        else:
+            release.add_condition(
+                state="crashed", action="pipeline", ptypes=ptypes, exception=exception)
 
     def clean_ptypes(self, ptypes):
         """Clean Kubernetes resources for process types with no active replicas."""
@@ -483,46 +497,60 @@ class DeployMixin(AppBaseMixin):
         deploys = OrderedDict(sorted(deploys.items(), key=lambda d: d[1].get("routable")))
         self._preflight_deploy(deploys, force_deploy)
         try:
-            tasks = []
-            lock = DeployLock(self.pk)
-            for scale_type, kwargs in deploys.items():
-                self.set_application_config(release, scale_type)
-                tasks.append(
-                    (
-                        functools.partial(
-                            self.scheduler.deploy,
-                            namespace=self.id,
-                            name=self.get_deploy_name(scale_type),
-                            image=release.get_deploy_image(scale_type),
-                            command=release.get_deploy_command(scale_type),
-                            args=release.get_deploy_args(scale_type),
-                            **kwargs,
-                        ),
-                        lambda future, scale_type=scale_type: self.log(
-                            "deploy and unlock callback: "
-                            f"{[future.result(), lock.release([scale_type])]}"
-                        ),
-                    )
-                )
-            try:
-                apply_tasks(tasks)
-            except KubeException as e:
-                if (
-                    rollback_on_failure
-                    and prev_release is not None
-                    and prev_release.build is not None
-                ):
-                    err = "There was a problem deploying {}. Rolling back to release {}.".format(
-                        release.version_name, prev_release.version_name
-                    )
-                    self.log(err, logging.ERROR)
-                    self.deploy(prev_release, ptypes, True, False)
-                    raise DryccException("{}\n{}".format(err, str(e))) from e
-                raise
+            tasks = self._build_deploy_tasks(deploys, release)
+            self._run_deploy_tasks(tasks, ptypes, prev_release, release, rollback_on_failure)
         except Exception as e:
             err = "(app::deploy): {}".format(e)
             self.log(err, logging.ERROR)
             raise ServiceUnavailable(err) from e
+        self._post_deploy(deploys, prev_release, release)
+
+    def _build_deploy_tasks(self, deploys, release):
+        tasks = []
+        lock = DeployLock(self.pk)
+        for scale_type, kwargs in deploys.items():
+            self.set_application_config(release, scale_type)
+            tasks.append(
+                (
+                    functools.partial(
+                        self.scheduler.deploy,
+                        namespace=self.id,
+                        name=self.get_deploy_name(scale_type),
+                        image=release.get_deploy_image(scale_type),
+                        command=release.get_deploy_command(scale_type),
+                        args=release.get_deploy_args(scale_type),
+                        **kwargs,
+                    ),
+                    lambda future, scale_type=scale_type: self.log(
+                        "deploy and unlock callback: "
+                        f"{[future.result(), lock.release([scale_type])]}"
+                    ),
+                )
+            )
+        return tasks
+
+    def _run_deploy_tasks(self, tasks, ptypes, prev_release, release, rollback_on_failure):
+        try:
+            apply_tasks(tasks)
+        except KubeException as e:
+            self._rollback_deploy(e, ptypes, prev_release, release, rollback_on_failure)
+            raise
+
+    def _rollback_deploy(self, error, ptypes, prev_release, release, rollback_on_failure):
+        if not (
+            rollback_on_failure
+            and prev_release is not None
+            and prev_release.build is not None
+        ):
+            return
+        err = "There was a problem deploying {}. Rolling back to release {}.".format(
+            release.version_name, prev_release.version_name
+        )
+        self.log(err, logging.ERROR)
+        self.deploy(prev_release, ptypes, True, False)
+        raise DryccException("{}\n{}".format(err, str(error))) from error
+
+    def _post_deploy(self, deploys, prev_release, release):
         for ptype in deploys.keys():
             if ptype == PTYPE_WEB:
                 target_port = release.get_port(ptype)
@@ -779,21 +807,8 @@ class RunMixin(AppBaseMixin):
             raise DryccException("No build associated with this release to run this command")
 
         app_settings = self.appsettings_set.latest()
-        volume_list = []
-        if volumes:
-            for volume in Volume.objects.filter(app=self, name__in=volumes.keys()):
-                volume.path[PTYPE_RUN] = volumes.get(volume.name, None)
-                volume_list.append(volume)
-        else:
-            for volume in Volume.objects.filter(app=self):
-                if PTYPE_RUN in volume.path.keys():
-                    volume_list.append(volume)
-        data = self.gather_app_settings(
-            release, app_settings, ptype=PTYPE_RUN, replicas=1, volumes=volume_list
-        )
-        data["restart_policy"] = "Never"
-        data["active_deadline_seconds"] = timeout
-        data["ttl_seconds_after_finished"] = expires
+        volume_list = self._resolve_run_volumes(volumes)
+        data = self._build_run_spec(release, app_settings, volume_list, timeout, expires)
         name = self.get_deploy_name(PTYPE_RUN) + "-" + pod_name()
         self.log("{} on {} runs '{}'".format(user.username, name, command))
         kwargs.update(data)
@@ -806,6 +821,27 @@ class RunMixin(AppBaseMixin):
             err = "{} ({}): {}".format(name, PTYPE_RUN, e)
             raise ServiceUnavailable(err) from e
         return name
+
+    def _resolve_run_volumes(self, volumes):
+        volume_list = []
+        if volumes:
+            for volume in Volume.objects.filter(app=self, name__in=volumes.keys()):
+                volume.path[PTYPE_RUN] = volumes.get(volume.name, None)
+                volume_list.append(volume)
+        else:
+            for volume in Volume.objects.filter(app=self):
+                if PTYPE_RUN in volume.path.keys():
+                    volume_list.append(volume)
+        return volume_list
+
+    def _build_run_spec(self, release, app_settings, volumes, timeout, expires):
+        data = self.gather_app_settings(
+            release, app_settings, ptype=PTYPE_RUN, replicas=1, volumes=volumes
+        )
+        data["restart_policy"] = "Never"
+        data["active_deadline_seconds"] = timeout
+        data["ttl_seconds_after_finished"] = expires
+        return data
 
 
 class KubernetesMixin(AppBaseMixin):
@@ -1534,23 +1570,29 @@ class App(
             raise DryccException(
                 f"App '{self.id}' has addons attached; remove them before deleting the app")
         self.log("deleting environment")
+        self._delete_namespace()
+        return super().delete(*args, **kwargs)
+
+    def _delete_namespace(self):
         try:
             self.scheduler.ns.get(self.id)
-            try:
-                self.scheduler.ns.delete(self.id)
-                for _ in range(30):
-                    try:
-                        self.scheduler.ns.get(self.id)
-                    except KubeHTTPException as e:
-                        if e.response.status_code == 404:
-                            break
-            except KubeException as e:
-                raise ServiceUnavailable(
-                    "Could not delete Kubernetes Namespace {} " "within 30 seconds".format(self.id)
-                ) from e
         except KubeHTTPException:
-            pass
-        return super().delete(*args, **kwargs)
+            return
+        try:
+            self.scheduler.ns.delete(self.id)
+            self._wait_namespace_deleted()
+        except KubeException as e:
+            raise ServiceUnavailable(
+                "Could not delete Kubernetes Namespace {} " "within 30 seconds".format(self.id)
+            ) from e
+
+    def _wait_namespace_deleted(self):
+        for _ in range(30):
+            try:
+                self.scheduler.ns.get(self.id)
+            except KubeHTTPException as e:
+                if e.response.status_code == 404:
+                    break
 
     def __str__(self):
         return self.id
