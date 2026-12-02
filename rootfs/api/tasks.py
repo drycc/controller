@@ -106,20 +106,7 @@ def mount_app(app_id: str, user_id: int, volume_id: str, path: dict):
         app = App.objects.get(id=app_id)
         user = User.objects.get(pk=user_id)
         volume = Volume.objects.get(pk=volume_id, app=app)
-        # merge mount volume path and remove keys if a null value is provided
-        for key, value in path.items():
-            if value is None:
-                if key not in volume.path:
-                    continue
-                volume.path.pop(key)
-            else:
-                volume.path[key] = value
-        volume.save()
-        structure = {}
-        for scale_type, replicas in app.structure.items():
-            if scale_type in path:
-                structure[scale_type] = replicas
-        app.mount(user, volume, structure)
+        app.mount(user, volume, path)
     except (App.DoesNotExist, User.DoesNotExist, Volume.DoesNotExist) as e:
         logger.warning("mount_app: %s", e)
 

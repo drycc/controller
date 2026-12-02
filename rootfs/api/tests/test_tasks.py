@@ -147,7 +147,7 @@ class TaskTest(DryccTransactionTestCase):
         self.assertEqual(app.id, self.app_id)
         self.assertEqual(delete.call_args.kwargs, {'pod_name': 'web-pod'})
 
-    def test_mount_app_reloads_models_and_merges_path(self, mock_requests):
+    def test_mount_app_reloads_models_and_forwards_path(self, mock_requests):
         App.objects.filter(id=self.app_id).update(structure={'web': 2, 'worker': 1})
         volume = Volume.objects.create(app=self.app, name='myvolume', size='500G')
         with mock.patch.object(App, 'mount', autospec=True) as mount:
@@ -156,12 +156,12 @@ class TaskTest(DryccTransactionTestCase):
 
         self.assert_task_succeeded(result)
         volume.refresh_from_db()
-        self.assertEqual(volume.path, {'web': '/data'})
-        app, user, mounted_volume, structure = mount.call_args.args
+        self.assertEqual(volume.path, {})
+        app, user, mounted_volume, path = mount.call_args.args
         self.assertEqual(app.structure, {'web': 2, 'worker': 1})
         self.assertEqual(user.pk, self.user.pk)
         self.assertEqual(mounted_volume.pk, volume.pk)
-        self.assertEqual(structure, {'web': 2})
+        self.assertEqual(path, {'web': '/data'})
 
     def test_restart_app_retries_transient_scheduler_failures(self, mock_requests):
         App.objects.filter(id=self.app_id).update(structure={'web': 1})

@@ -10,7 +10,7 @@ import requests_mock
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 
-from api.exceptions import ServiceUnavailable
+from api.exceptions import DryccException, ServiceUnavailable
 from api.models.app import App
 from api.models.volume import Volume
 from api.tests import adapter, DryccTransactionTestCase
@@ -273,6 +273,51 @@ class VolumeTest(DryccTransactionTestCase):
         self.assertEqual(
             sorted([_['name'] for _ in data if _['name'] != 'myvolume1']),
             sorted(expected))  # noqa
+
+    def test_mount_model_merges_path_and_patches_target_ptype(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        volume = Volume.objects.create(app=app, name='myvolume', size='500G')
+        self.build_deploy(self.app_id)
+        app.refresh_from_db()
+        worker_name = app.get_deploy_name('worker')
+        worker = app.scheduler.deployment.get(self.app_id, worker_name).json()
+        worker_version = worker['metadata']['resourceVersion']
+
+        app.mount(self.user, volume, {'web': '/data/web1'})
+
+        volume.refresh_from_db()
+        self.assertEqual(volume.path, {'web': '/data/web1'})
+        web = app.scheduler.deployment.get(
+            self.app_id, app.get_deploy_name('web')).json()
+        pod_spec = web['spec']['template']['spec']
+        self.assertIn(
+            {'name': 'myvolume', 'mountPath': '/data/web1'},
+            pod_spec['containers'][0]['volumeMounts'])
+        worker = app.scheduler.deployment.get(self.app_id, worker_name).json()
+        self.assertEqual(worker['metadata']['resourceVersion'], worker_version)
+
+        app.mount(self.user, volume, {'web': None})
+
+        volume.refresh_from_db()
+        self.assertEqual(volume.path, {})
+        web = app.scheduler.deployment.get(
+            self.app_id, app.get_deploy_name('web')).json()
+        pod_spec = web['spec']['template']['spec']
+        self.assertNotIn(
+            'myvolume', [mount['name'] for mount in pod_spec['containers'][0]['volumeMounts']])
+        self.assertNotIn('myvolume', [item['name'] for item in pod_spec['volumes']])
+        worker = app.scheduler.deployment.get(self.app_id, worker_name).json()
+        self.assertEqual(worker['metadata']['resourceVersion'], worker_version)
+
+    def test_mount_model_persists_path_before_release_validation(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        volume = Volume.objects.create(app=app, name='myvolume', size='500G')
+
+        with self.assertRaises(DryccException):
+            app.mount(self.user, volume, {'web': '/data/web1'})
+
+        volume.refresh_from_db()
+        self.assertEqual(volume.path, {'web': '/data/web1'})
 
     def test_volume_mount(self, mock_requests):
         # create

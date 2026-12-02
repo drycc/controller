@@ -364,8 +364,22 @@ class DeployMixin(AppBaseMixin):
         app_settings = self.appsettings_set.latest()
         self._scale(user, structure, release, app_settings)
 
-    def mount(self, user, volume, structure=None):
-        """Mount volumes to app."""
+    def mount(self, user, volume, path):
+        """Mount volumes to app.
+
+        Trusted internal interface: path must be validated by the view, including its format,
+        ptypes, and volume ownership. A None value unmounts the volume from that ptype.
+        """
+        # merge mount volume path and remove keys if a null value is provided
+        for ptype, mount_path in path.items():
+            if mount_path is None:
+                volume.path.pop(ptype, None)
+            else:
+                volume.path[ptype] = mount_path
+        volume.save()
+        structure = {
+            ptype: replicas for ptype, replicas in self.structure.items() if ptype in path
+        }
         release = Release.latest(self)
         if release is None or release.build is None:
             raise DryccException("No build associated with this release")
