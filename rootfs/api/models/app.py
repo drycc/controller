@@ -186,9 +186,14 @@ class LifecycleMixin(AppBaseMixin):
                 for deployment in deployments
             ]
             apply_tasks(tasks)
-        except Exception as e:
+        except KubeException as e:
             err = "warning, some pods failed to restart:\n{}".format(str(e))
             self.log(err, logging.WARNING)
+            if isinstance(e, KubeHTTPException) and (
+                    e.response.status_code not in (408, 429)
+                    and e.response.status_code < 500):
+                raise
+            raise ServiceUnavailable(err) from e
 
     def archive(self):
         """Archive all supported workloads in the app namespace."""
@@ -868,8 +873,14 @@ class KubernetesMixin(AppBaseMixin):
             if pod["metadata"]["labels"].get("heritage") == "drycc":
                 self.scheduler.pod.delete(self.id, pod_name)
         except KubeHTTPException as e:
-            if e.response.status_code != 404:
-                raise e
+            if e.response.status_code == 404:
+                return
+            if (e.response.status_code not in (408, 429)
+                    and e.response.status_code < 500):
+                raise
+            raise ServiceUnavailable(str(e)) from e
+        except KubeException as e:
+            raise ServiceUnavailable(str(e)) from e
 
     def describe_deployment(self, deployment_name):
         """Describe deployment details."""

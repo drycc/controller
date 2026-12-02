@@ -66,10 +66,7 @@ def scale_app(app_id: str, user_id: int, structure: dict):
         signals.request_finished.send(sender=task_id)
 
 
-@shared_task(
-    autoretry_for=(ServiceUnavailable, ),
-    retry_kwargs={'max_retries': 3}
-)
+@shared_task
 def run_pipeline(release_id: str, ptypes: list | None, force_deploy: bool = False):
     from api.models.release import Release
 
@@ -162,9 +159,9 @@ def mount_app(app_id: str, user_id: int, volume_id: str, path: dict):
         app.mount(user, volume, structure)
     except (App.DoesNotExist, User.DoesNotExist, Volume.DoesNotExist) as e:
         logger.warning("mount_app: %s", e)
-    except Exception as e:
+    except Exception:
         signals.got_request_exception.send(sender=task_id)
-        logger.exception(e)
+        raise
     else:
         signals.request_finished.send(sender=task_id)
 

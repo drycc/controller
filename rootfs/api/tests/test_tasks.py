@@ -1,3 +1,4 @@
+import logging
 import uuid
 from unittest import mock
 
@@ -7,6 +8,7 @@ from django.core.cache import cache
 from django.db import transaction
 from django.test import SimpleTestCase
 
+from api.exceptions import DryccException, ServiceUnavailable
 from api.models.app import App
 from api.models.build import Build
 from api.models.release import Release
@@ -14,6 +16,8 @@ from api.models.volume import Volume
 from api.settings.celery import app as celery_app
 from api.tasks import delete_pod, mount_app, restart_app, run_pipeline, scale_app
 from api.tests import adapter, DryccTransactionTestCase
+from api.utils import DeployLock
+from scheduler import KubeException, KubeHTTPException
 
 User = get_user_model()
 
@@ -43,6 +47,11 @@ class TaskTest(DryccTransactionTestCase):
 
     def assert_task_succeeded(self, result):
         self.assertTrue(result.successful(), result.result)
+
+    def _kube_http_error(self, status_code):
+        response = mock.Mock(status_code=status_code, reason='failure')
+        response.json.return_value = {}
+        return KubeHTTPException(response, 'Kubernetes operation')
 
     def test_scale_app_reloads_current_models(self, mock_requests):
         App.objects.filter(id=self.app_id).update(structure={'web': 4})
@@ -108,6 +117,111 @@ class TaskTest(DryccTransactionTestCase):
         self.assertEqual(user.pk, self.user.pk)
         self.assertEqual(mounted_volume.pk, volume.pk)
         self.assertEqual(structure, {'web': 2})
+
+    def test_restart_app_retries_transient_scheduler_failures(self, mock_requests):
+        App.objects.filter(id=self.app_id).update(structure={'web': 1})
+        error = KubeException('connection reset')
+        with mock.patch(
+                'scheduler.resources.deployment.Deployment.restart',
+                side_effect=error) as restart, mock.patch.object(App, 'log', autospec=True) as log:
+            result = restart_app.apply(args=(self.app_id, 'web'))
+
+        self.assertIsInstance(result.result, ServiceUnavailable)
+        self.assertIs(result.result.__cause__, error)
+        self.assertEqual(restart.call_count, 4)
+        self.assertEqual(log.call_count, 4)
+        self.assertEqual(log.call_args.args[2], logging.WARNING)
+
+    def test_delete_pod_retries_only_transient_kubernetes_failures(self, mock_requests):
+        cases = [
+            ('network', KubeException('connection reset'), ServiceUnavailable, 4),
+            ('server', self._kube_http_error(500), ServiceUnavailable, 4),
+            ('throttled', self._kube_http_error(429), ServiceUnavailable, 4),
+            ('timeout', self._kube_http_error(408), ServiceUnavailable, 4),
+            ('forbidden', self._kube_http_error(403), KubeException, 1),
+        ]
+        for name, error, exception_type, call_count in cases:
+            with self.subTest(name=name):
+                with mock.patch('scheduler.resources.pod.Pod.get', side_effect=error) as get:
+                    result = delete_pod.apply(args=(self.app_id, 'web-pod'))
+
+                self.assertIsInstance(result.result, exception_type)
+                self.assertEqual(get.call_count, call_count)
+
+    def test_delete_pod_ignores_not_found(self, mock_requests):
+        pod = mock.Mock()
+        pod.json.return_value = {'metadata': {'labels': {'heritage': 'drycc'}}}
+        for operation in ('get', 'delete'):
+            with self.subTest(operation=operation):
+                error = self._kube_http_error(404)
+                with mock.patch('scheduler.resources.pod.Pod.get', return_value=pod) as get, \
+                        mock.patch('scheduler.resources.pod.Pod.delete') as delete:
+                    if operation == 'get':
+                        get.side_effect = error
+                    else:
+                        delete.side_effect = error
+                    result = delete_pod.apply(args=(self.app_id, 'web-pod'))
+
+                self.assert_task_succeeded(result)
+                self.assertEqual(get.call_count, 1)
+                self.assertEqual(delete.call_count, 1 if operation == 'delete' else 0)
+
+    def test_mount_app_retries_service_unavailable(self, mock_requests):
+        volume = Volume.objects.create(app=self.app, name='myvolume', size='500G')
+        with mock.patch.object(
+                App, 'mount', autospec=True,
+                side_effect=ServiceUnavailable('scheduler unavailable')) as mount:
+            result = mount_app.apply(args=(
+                self.app_id, self.user.id, str(volume.pk), {'web': '/data'}))
+
+        self.assertIsInstance(result.result, ServiceUnavailable)
+        self.assertEqual(mount.call_count, 4)
+
+    def test_mount_app_does_not_retry_permanent_failures(self, mock_requests):
+        volume = Volume.objects.create(app=self.app, name='myvolume', size='500G')
+        with mock.patch.object(
+                App, 'mount', autospec=True,
+                side_effect=DryccException('invalid mount')) as mount:
+            result = mount_app.apply(args=(
+                self.app_id, self.user.id, str(volume.pk), {'web': '/data'}))
+
+        self.assertIsInstance(result.result, DryccException)
+        self.assertEqual(mount.call_count, 1)
+
+    def test_run_pipeline_does_not_autoretry_exceptions(self, mock_requests):
+        release = self.app.release_set.latest()
+        with mock.patch.object(
+                App, 'pipeline', autospec=True,
+                side_effect=ServiceUnavailable('scheduler unavailable')) as pipeline:
+            result = run_pipeline.apply(args=(str(release.pk), ['web'], False))
+
+        self.assertIsInstance(result.result, ServiceUnavailable)
+        self.assertEqual(pipeline.call_count, 1)
+
+    def test_run_pipeline_failure_is_terminal(self, mock_requests):
+        build = Build.objects.create(
+            app=self.app,
+            image='autotest/example',
+            stack='heroku-18',
+            sha='a' * 40,
+            procfile={'web': 'node server.js'},
+        )
+        release = Release.objects.create(
+            version=2, app=self.app, config=self.app.config_set.latest(), build=build)
+        lock = DeployLock(self.app.pk)
+        self.assertTrue(lock.acquire(['web']))
+        with mock.patch.object(
+                App, 'deploy', autospec=True,
+                side_effect=ServiceUnavailable('scheduler unavailable')) as deploy, \
+                mock.patch.object(App, 'log'):
+            result = run_pipeline.apply(args=(str(release.pk), ['web'], False))
+
+        self.assert_task_succeeded(result)
+        self.assertEqual(deploy.call_count, 1)
+        release.refresh_from_db()
+        self.assertEqual(release.state, 'crashed')
+        self.assertTrue(release.failed)
+        self.assertEqual(DeployLock(self.app.pk).locked(['web']), [])
 
     def test_missing_objects_are_terminal(self, mock_requests):
         missing_id = str(uuid.uuid4())
