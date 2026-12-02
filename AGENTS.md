@@ -154,6 +154,18 @@ class MyModel(UuidAuditedModel):
   Legacy `app.id` / `app.id-ptype` names belong only to data migration and the
   system-managed default web Service (`name=app.id`).
 
+### App Networking Refresh
+
+- `App.refresh_networking()` is the single entry point for signal-driven TLS, certificate,
+  Gateway, and Route synchronization. Signals declare the changed resource categories; they
+  must not save related resources to orchestrate refreshes.
+- The entry point loads one snapshot of TLS, Domains with Certificates, Services, Gateways, and
+  Routes. Networking model methods consume the matching `networking_*` properties so listener
+  and route rendering does not repeat relation queries.
+- Queue refresh operations by `(resource type, primary key)` so each resource is refreshed at
+  most once per entry-point call. Persist derived Gateway ports and Route parent refs/rules with
+  targeted `QuerySet.update()` instead of recursive `save()` calls.
+
 ## View Conventions
 
 ### Base Classes

@@ -83,7 +83,7 @@ class TLS(UuidAuditedModel):
                     "kind": "Gateway",
                     "name": gateway.name,
                 }
-                for gateway in self.app.gateway_set.all()
+                for gateway in self.app.networking_gateways
             ]
             try:
                 version = self.scheduler.issuer.get(
@@ -99,7 +99,7 @@ class TLS(UuidAuditedModel):
     def refresh_certificate_to_k8s(self):
         namespace, name = self.app.id, f"{self.app.id}-auto-tls"
         if self.certs_auto_enabled:
-            hosts = [domain.domain for domain in self.app.domain_set.all()]
+            hosts = [domain.domain for domain in self.app.networking_domains]
             if len(hosts) > 0:
                 response = self.scheduler.certificate.get(namespace, name)
                 if response.status_code == 200:

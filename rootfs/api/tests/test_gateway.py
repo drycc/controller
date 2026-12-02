@@ -2,9 +2,12 @@ import os
 import json
 import string
 import random
+from collections import Counter
 from unittest import mock
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from jsonschema.exceptions import ValidationError
 
 from api.models.app import App
@@ -14,6 +17,8 @@ from api.models.build import Build
 from api.models.domain import Domain
 from api.models.gateway import Gateway, Route
 from api.models.release import Release
+from api.models.service import Service
+from api.models.tls import TLS
 from api.utils import validate_json
 from api.tests import TEST_ROOT, DryccTransactionTestCase
 from api.serializers.schemas.rules import SCHEMA as RULES_SCHEMA
@@ -157,6 +162,111 @@ class GatewayTest(BaseGatewayTest):
                 Gateway, 'refresh_to_k8s', autospec=True) as refresh:
             self.create_gateway(app_id, 'bing-gateway', 8000, 'HTTP')
         self.assertEqual(refresh.call_count, 1)
+
+    def create_network(self, domain=False, auto_tls=False, certificate=False):
+        app = App.objects.get(id=self.create_app())
+        Service.objects.create(
+            app=app,
+            name='backend',
+            ptype=PTYPE_WEB,
+            ports=[{
+                'name': 'tcp-5000', 'port': 5000, 'protocol': 'TCP', 'targetPort': 5000,
+            }],
+        )
+        Gateway.objects.create(
+            app=app, name=app.id, ports=[{'port': 80, 'protocol': 'HTTP'}])
+        Gateway.objects.create(
+            app=app, name='other-gateway', ports=[{'port': 8443, 'protocol': 'HTTPS'}])
+        for name in (app.id, 'other-route'):
+            Route.objects.create(
+                app=app,
+                name=name,
+                kind='HTTPRoute',
+                rules=[{'backendRefs': [{
+                    'kind': 'Service', 'name': 'backend', 'port': 5000, 'weight': 100,
+                }]}],
+            )
+        if certificate:
+            self.create_tls_domain(app.id)
+        elif domain:
+            Domain.objects.create(app=app, domain='network.example.com', ptype=PTYPE_WEB)
+        if auto_tls:
+            TLS.objects.create(app=app, certs_auto_enabled=True)
+        return app
+
+    def assert_refreshed_once(self, refresh, names):
+        calls = Counter(call.args[0].name for call in refresh.call_args_list)
+        self.assertEqual(calls, Counter({name: 1 for name in names}))
+
+    def test_tls_change_refreshes_each_network_resource_once(self):
+        app = self.create_network(domain=True)
+        with (
+            mock.patch.object(TLS, 'refresh_issuer_to_k8s', autospec=True),
+            mock.patch.object(TLS, 'refresh_certificate_to_k8s', autospec=True) as certificate,
+            mock.patch.object(Gateway, 'refresh_to_k8s', autospec=True) as gateways,
+            mock.patch.object(Route, 'refresh_to_k8s', autospec=True) as routes,
+        ):
+            TLS.objects.create(app=app, certs_auto_enabled=True)
+
+        self.assertEqual(certificate.call_count, 1)
+        self.assert_refreshed_once(gateways, [app.id, 'other-gateway'])
+        self.assert_refreshed_once(routes, [app.id, 'other-route'])
+
+    def test_domain_change_refreshes_each_network_resource_once(self):
+        app = self.create_network(auto_tls=True)
+        with (
+            mock.patch.object(TLS, 'refresh_certificate_to_k8s', autospec=True) as certificate,
+            mock.patch.object(Gateway, 'refresh_to_k8s', autospec=True) as gateways,
+            mock.patch.object(Route, 'refresh_to_k8s', autospec=True) as routes,
+        ):
+            Domain.objects.create(app=app, domain='first.example.com', ptype=PTYPE_WEB)
+
+        self.assertEqual(certificate.call_count, 1)
+        self.assert_refreshed_once(gateways, [app.id, 'other-gateway'])
+        self.assert_refreshed_once(routes, [app.id, 'other-route'])
+
+    def test_gateway_change_refreshes_each_dependency_once(self):
+        app = self.create_network(domain=True)
+        gateway = Gateway.objects.get(app=app, name='other-gateway')
+        with (
+            mock.patch.object(TLS, 'refresh_certificate_to_k8s', autospec=True) as certificate,
+            mock.patch.object(Gateway, 'refresh_to_k8s', autospec=True) as gateways,
+            mock.patch.object(Route, 'refresh_to_k8s', autospec=True) as routes,
+        ):
+            gateway.save()
+
+        self.assertEqual(certificate.call_count, 1)
+        self.assert_refreshed_once(gateways, ['other-gateway'])
+        self.assert_refreshed_once(routes, [app.id, 'other-route'])
+
+    def test_domain_change_uses_bounded_networking_queries(self):
+        app = self.create_network(certificate=True)
+        with CaptureQueriesContext(connection) as queries:
+            Domain.objects.create(app=app, domain='second.example.com', ptype=PTYPE_WEB)
+
+        # Domain.save() contributes BEGIN/INSERT/COMMIT; the app snapshot adds five SELECTs.
+        self.assertLessEqual(len(queries), 8, queries.captured_queries)
+
+    def test_gateway_refresh_queries_tls_and_domains_once(self):
+        app = self.create_network(certificate=True)
+        gateway = Gateway.objects.get(app=app, name='other-gateway')
+        gateway.app = app
+        with CaptureQueriesContext(connection) as queries:
+            gateway.refresh_to_k8s()
+
+        self.assertLessEqual(len(queries), 2, queries.captured_queries)
+
+    def test_route_save_queries_services_once(self):
+        app = self.create_network()
+        route = Route.objects.get(app=app, name='other-route')
+        route.app = app
+        with (
+            mock.patch.object(Route, 'refresh_to_k8s', autospec=True),
+            CaptureQueriesContext(connection) as queries,
+        ):
+            route.save()
+
+        self.assertLessEqual(len(queries), 2, queries.captured_queries)
 
     def k8s_upsert_cases(self):
         app = App.objects.get(id=self.create_app())

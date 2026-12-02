@@ -6,6 +6,7 @@ All code remains in a single file, but functionality is organized into logical m
 - DeployMixin: deploy, scale, mount, pipeline, clean
 - KubernetesMixin: pod/deployment/event operations
 - HealthMixin: HTTP/TCP health verification
+- NetworkingMixin: TLS, domain, gateway, and route synchronization
 - ConfigMixin: configuration and environment management
 - AutoscaleMixin: HPA autoscaling
 - UsageMixin: usage reporting
@@ -1073,6 +1074,103 @@ class HealthMixin(AppBaseMixin):
                     time.sleep(3)
 
 
+class NetworkingMixin(AppBaseMixin):
+    """Mixin for syncing the app networking graph from one prefetched snapshot."""
+
+    @property
+    def networking_tls(self):
+        cache = getattr(self, '_networking_cache', None)
+        if cache is not None:
+            return cache['tls']
+        return self.tls_set.latest()
+
+    @property
+    def networking_domains(self):
+        cache = getattr(self, '_networking_cache', None)
+        if cache is not None:
+            return cache['domains']
+        return list(self.domain_set.select_related('certificate').all())
+
+    @property
+    def networking_services(self):
+        cache = getattr(self, '_networking_cache', None)
+        if cache is not None:
+            return cache['services']
+        return list(self.service_set.all())
+
+    @property
+    def networking_gateways(self):
+        cache = getattr(self, '_networking_cache', None)
+        if cache is not None:
+            return cache['gateways']
+        return list(self.gateway_set.all())
+
+    @property
+    def networking_routes(self):
+        cache = getattr(self, '_networking_cache', None)
+        if cache is not None:
+            return cache['routes']
+        return list(self.route_set.all())
+
+    @property
+    def networking_tls_enabled(self):
+        domains = self.networking_domains
+        return ((self.networking_tls.certs_auto_enabled and bool(domains)) or
+                any(domain.certificate_id is not None for domain in domains))
+
+    def _queue_gateway_refreshes(self, operations):
+        for gateway in self.networking_gateways:
+            if gateway.change_default_tls():
+                Gateway.objects.filter(pk=gateway.pk).update(ports=gateway.ports)
+            operations[('gateway', gateway.pk)] = gateway.refresh_to_k8s
+
+    def _queue_route_refreshes(self, operations, prune_routes, routable):
+        for route in self.networking_routes:
+            if routable is not None and route.routable == routable:
+                continue
+            updates = {}
+            if prune_routes:
+                route.rules = route.cleaned_rules
+                if not route.rules:
+                    operations[('route', route.pk)] = route.delete
+                    continue
+                updates['rules'] = route.rules
+            if route.change_default_tls():
+                updates['parent_refs'] = route.parent_refs
+            if routable is not None:
+                route.routable = routable
+                updates['routable'] = routable
+            if updates:
+                Route.objects.filter(pk=route.pk).update(**updates)
+            operations[('route', route.pk)] = route.refresh_to_k8s
+
+    def refresh_networking(self, *, issuer=False, certificate=False, gateways=False,
+                           routes=False, prune_routes=False, routable=None):
+        """Refresh each requested networking resource once from consistent related state."""
+        self._networking_cache = {
+            'tls': self.tls_set.latest(),
+            'domains': list(self.domain_set.select_related('certificate').all()),
+            'services': list(self.service_set.all()),
+            'gateways': list(self.gateway_set.all()),
+            'routes': list(self.route_set.all()),
+        }
+        operations = {}
+        try:
+            tls = self.networking_tls
+            if issuer:
+                operations[('issuer', tls.pk)] = tls.refresh_issuer_to_k8s
+            if certificate:
+                operations[('certificate', tls.pk)] = tls.refresh_certificate_to_k8s
+            if gateways:
+                self._queue_gateway_refreshes(operations)
+            if routes:
+                self._queue_route_refreshes(operations, prune_routes, routable)
+            for operation in operations.values():
+                operation()
+        finally:
+            del self._networking_cache
+
+
 class ConfigMixin(AppBaseMixin):
     """Mixin for configuration and environment management."""
 
@@ -1328,6 +1426,7 @@ class App(
     RunMixin,
     KubernetesMixin,
     HealthMixin,
+    NetworkingMixin,
     ConfigMixin,
     AutoscaleMixin,
     UsageMixin,
@@ -1343,6 +1442,7 @@ class App(
     - RunMixin: one-off command execution
     - KubernetesMixin: pod/deployment/event operations
     - HealthMixin: HTTP/TCP health verification
+    - NetworkingMixin: TLS, domain, gateway, and route synchronization
     - ConfigMixin: configuration and environment management
     - AutoscaleMixin: HPA autoscaling
     - UsageMixin: usage reporting

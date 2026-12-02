@@ -148,23 +148,16 @@ def app_changed_handle(sender, instance: App, created=False, update_fields=None,
 
 @receiver(post_save, sender=TLS)
 def tls_changed_handle(sender, instance: TLS, created=False, update_fields=None, **kwargs):
-    if (update_fields and "issuer" in update_fields) or created:
-        instance.refresh_issuer_to_k8s()
-    if (update_fields and "https_enforced" in update_fields) or created:
-        for route in instance.app.route_set.all():
-            route.refresh_to_k8s()
-    if (update_fields and "certs_auto_enabled" in update_fields) or created:
-        instance.refresh_certificate_to_k8s()
-        for gateway in instance.app.gateway_set.all():
-            if gateway.change_default_tls():
-                gateway.save()
-            else:
-                gateway.refresh_to_k8s()
-        for route in instance.app.route_set.all():
-            if route.change_default_tls():
-                route.save()
-            else:
-                route.refresh_to_k8s()
+    issuer = created or bool(update_fields and "issuer" in update_fields)
+    https_enforced = created or bool(update_fields and "https_enforced" in update_fields)
+    certificates = created or bool(update_fields and "certs_auto_enabled" in update_fields)
+    if issuer or https_enforced or certificates:
+        instance.app.refresh_networking(
+            issuer=issuer,
+            certificate=certificates,
+            gateways=certificates,
+            routes=https_enforced or certificates,
+        )
 
 
 @receiver(post_save, sender=User)
@@ -178,48 +171,27 @@ def user_changed_handle(sender, instance: User, created=False, update_fields=Non
 def gateway_changed_handle(
         sender, instance: Gateway, created=False, update_fields=None, **kwargs):
     if created or (not created and update_fields is None):  # create or full update
-        for tls in instance.app.tls_set.all():
-            tls.refresh_certificate_to_k8s()
-        for route in instance.app.route_set.all():
-            route.refresh_to_k8s()
+        instance.app.refresh_networking(certificate=True, routes=True)
 
 
 @receiver(post_delete, sender=Gateway)
 def gateway_deleted_handle(sender, instance: Gateway, **kwargs):
     if isinstance(kwargs.get('origin'), App):
         return
-    for tls in instance.app.tls_set.all():
-        tls.refresh_issuer_to_k8s()
-    for route in instance.app.route_set.all():
-        route.refresh_to_k8s()
+    instance.app.refresh_networking(issuer=True, routes=True)
 
 
 @receiver(signal=[post_save, post_delete], sender=Service)
 def service_changed_handle(
         sender, instance: Service, created=False, update_fields=None, **kwargs):
     if kwargs['signal'] == post_delete:
-        for route in instance.app.route_set.all():
-            if route.cleaned_rules:
-                route.save()
-            else:
-                route.delete()
+        instance.app.refresh_networking(routes=True, prune_routes=True)
 
 
 @receiver(signal=[post_save, post_delete], sender=Domain)
 def domain_changed_handle(
         sender, instance: Domain, created=False, update_fields=None, **kwargs):
-    for tls in instance.app.tls_set.all():
-        tls.refresh_certificate_to_k8s()
-    for gateway in instance.app.gateway_set.all():
-        if gateway.change_default_tls():
-            gateway.save()
-        else:
-            gateway.refresh_to_k8s()
-    for route in instance.app.route_set.all():
-        if route.change_default_tls():
-            route.save()
-        else:
-            route.refresh_to_k8s()
+    instance.app.refresh_networking(certificate=True, gateways=True, routes=True)
 
 
 @receiver(signal=[post_save, post_delete], sender=AppSettings)
@@ -227,10 +199,7 @@ def appsettings_changed_handle(
         sender, instance: AppSettings, created=False, update_fields=None, **kwargs):
     prev_settings = instance.previous()
     if prev_settings and prev_settings.routable != instance.routable:
-        for route in instance.app.route_set.all():
-            if route.routable != instance.routable:
-                route.routable = instance.routable
-                route.save()
+        instance.app.refresh_networking(routes=True, routable=instance.routable)
 
 
 @receiver(post_save, sender=Config)

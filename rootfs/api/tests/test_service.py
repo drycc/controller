@@ -348,6 +348,16 @@ class ServiceTest(DryccTransactionTestCase):
         self.assertEqual(refreshed, ['shared-route'])
         self.assert_route_domain(service, 'shared-route', 'worker.example.com')
 
+    def test_service_delete_refreshes_valid_routes_and_deletes_empty_routes(self):
+        app_id = self.create_app()
+        service = self.create_http_service_routes(app_id)
+        with mock.patch.object(Route, 'refresh_to_k8s', autospec=True) as refresh:
+            service.delete()
+
+        self.assertEqual([call.args[0].name for call in refresh.call_args_list], ['other-route'])
+        self.assertFalse(Route.objects.filter(app__id=app_id, name='shared-route').exists())
+        self.assertTrue(Route.objects.filter(app__id=app_id, name='other-route').exists())
+
     def test_route_refresh_failure_restores_previous_ptype(self):
         app_id = self.create_app()
         service = self.create_http_service_routes(app_id)
