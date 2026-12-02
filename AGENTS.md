@@ -646,6 +646,29 @@ logger = logging.getLogger(__name__)
 | `DRYCC_WORKSPACE_MAX_APPS` | `10` | Max Apps per Workspace; zero disables the limit |
 | `DRYCC_RESOURCE_QUOTA_TEMPLATE` | `{}` | Django template for the managed App ResourceQuota |
 | `DRYCC_RESOURCE_QUOTA_TEMPLATE_PATH` | `/etc/controller/resource-quota-template.json` | ResourceQuota template file |
+| `DRYCC_DATABASE_REPLICA_URL` | unset | Optional replica DB connection string |
+| `DRYCC_DATABASE_ROUTERS` | unset | Comma-separated Django DB routers |
+
+## Database Read/Write Splitting
+
+- `DRYCC_DATABASE_REPLICA_URL` (optional env) adds the `replica` connection in
+  `api/settings/production.py`; without it only `default` exists and every query
+  uses the primary.
+- `DATABASE_ROUTERS` is populated from the comma-separated `DRYCC_DATABASE_ROUTERS`
+  env var. Set `api.routers.DefaultReplicaRouter` to enable read/write splitting.
+- `DefaultReplicaRouter` (`api/routers.py`) sends reads to `replica` and writes to
+  `default`. A per-model, thread/coroutine-local tracker pins a model to `default`
+  after its first write in that execution context, so later reads of the same model
+  keep read-your-writes consistency despite replica lag.
+- Chart wiring: `controller.envs` injects `DRYCC_DATABASE_REPLICA_URL` when
+  `databaseReplicaUrl` is set. Only `controller-job.envs` additionally injects
+  `DRYCC_DATABASE_ROUTERS=api.routers.DefaultReplicaRouter`, so the hourly/daily
+  CronJobs (full-table usage scans, `load_db_state_to_k8s`) read from the replica
+  while API, Celery, metric, and mutate workloads always use the primary.
+- The specialized env helpers (`controller-job.envs`, `controller-api.envs`,
+  `controller-metric.envs`, `controller-mutate.envs`) already include
+  `controller.envs`. Reference only the specialized helper — including both emits a
+  duplicate `env:` key that YAML last-wins shadowing discards.
 
 ## App ResourceQuota
 
