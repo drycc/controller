@@ -23,7 +23,8 @@ class DomainViewSet(AppFilterViewSet):
     serializer_class = serializers.DomainSerializer
 
     def get_object(self, **kwargs):
-        qs = self.get_queryset(**kwargs)
+        app = get_object_or_404(models.app.App, id=self.kwargs['id'])
+        qs = self.get_queryset(app=app, **kwargs)
         domain = self.kwargs['domain']
         # support IDN domains, i.e. accept Unicode encoding too
         try:
@@ -34,7 +35,10 @@ class DomainViewSet(AppFilterViewSet):
                 ace_domain = idna.encode(domain).decode("utf-8", "strict")
         except:  # noqa
             ace_domain = domain
-        return get_object_or_404(qs, domain=ace_domain)
+        obj = get_object_or_404(qs, domain=ace_domain)
+        obj.app = app
+        self.check_object_permissions(self.request, obj)
+        return obj
 
     def destroy(self, request, **kwargs):
         domain = self.get_object()
@@ -48,7 +52,11 @@ class ServiceViewSet(AppFilterViewSet):
     serializer_class = serializers.ServiceSerializer
 
     def get_object(self):
-        return get_object_or_404(self.get_app().service_set, name=self.kwargs["name"])
+        app = get_object_or_404(models.app.App, id=self.kwargs['id'])
+        service = get_object_or_404(app.service_set, name=self.kwargs["name"])
+        service.app = app
+        self.check_object_permissions(self.request, service)
+        return service
 
     @transaction.atomic
     def upsert(self, request, **kwargs):
@@ -71,8 +79,12 @@ class CertificateViewSet(AppFilterViewSet):
 
     def get_object(self, **kwargs):
         """Retrieve domain certificate by its name"""
-        qs = self.get_queryset(**kwargs)
-        return get_object_or_404(qs, name=self.kwargs['name'])
+        app = get_object_or_404(models.app.App, id=self.kwargs['id'])
+        qs = self.get_queryset(app=app, **kwargs)
+        certificate = get_object_or_404(qs, name=self.kwargs['name'])
+        certificate.app = app
+        self.check_object_permissions(self.request, certificate)
+        return certificate
 
     def attach(self, request, *args, **kwargs):
         try:

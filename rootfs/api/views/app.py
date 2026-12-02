@@ -25,12 +25,16 @@ class AppFilterViewSet(BaseAppViewSet):
         self.check_object_permissions(self.request, app)
         return app
 
-    def get_queryset(self, **kwargs):
-        app = self.get_app()
+    def get_queryset(self, app=None, **kwargs):
+        app = app or self.get_app()
         return self.model.objects.filter(app=app)
 
     def get_object(self, **kwargs):
-        return self.get_queryset(**kwargs).latest('created')
+        app = get_object_or_404(models.app.App, id=self.kwargs['id'])
+        obj = self.get_queryset(app=app, **kwargs).latest('created')
+        obj.app = app
+        self.check_object_permissions(self.request, obj)
+        return obj
 
     def create(self, request, **kwargs):
         # resolve app and check permissions before request validation
@@ -46,13 +50,18 @@ class ReleasableViewSet(AppFilterViewSet):
 
     def get_object(self):
         """Retrieve the object based on the latest release's value"""
+        app = get_object_or_404(models.app.App, id=self.kwargs['id'])
         version = self.request.query_params.get('version', '').lower().strip('v')
         if re.search("^[0-9]+$", version):
             release = get_object_or_404(
-                models.release.Release, app=self.get_app(), version=int(version))
+                models.release.Release, app=app, version=int(version))
         else:
-            release = models.release.Release.latest(self.get_app())
-        return getattr(release, self.model.__name__.lower())
+            release = models.release.Release.latest(app)
+        obj = getattr(release, self.model.__name__.lower())
+        permission_obj = obj if obj is not None else release
+        permission_obj.app = app
+        self.check_object_permissions(self.request, permission_obj)
+        return obj
 
 
 class AppViewSet(BaseAppViewSet):
@@ -200,8 +209,12 @@ class ReleaseViewSet(AppFilterViewSet):
 
     def get_object(self, **kwargs):
         """Get release by version always"""
-        qs = self.get_queryset(**kwargs)
-        return get_object_or_404(qs, version=self.kwargs['version'])
+        app = get_object_or_404(models.app.App, id=self.kwargs['id'])
+        qs = self.get_queryset(app=app, **kwargs)
+        release = get_object_or_404(qs, version=self.kwargs['version'])
+        release.app = app
+        self.check_object_permissions(self.request, release)
+        return release
 
     def get_queryset(self, **kwargs):
         ptypes = self.request.query_params.get('ptypes', '').strip()

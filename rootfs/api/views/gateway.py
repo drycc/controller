@@ -18,7 +18,11 @@ class GatewayViewSet(AppFilterViewSet):
     serializer_class = serializers.GatewaySerializer
 
     def get_object(self):
-        return get_object_or_404(self.get_app().gateway_set, name=self.kwargs["name"])
+        app = get_object_or_404(models.app.App, id=self.kwargs['id'])
+        gateway = get_object_or_404(app.gateway_set, name=self.kwargs["name"])
+        gateway.app = app
+        self.check_object_permissions(self.request, gateway)
+        return gateway
 
     def upsert(self, request, **kwargs):
         name = kwargs["name"]
@@ -45,7 +49,11 @@ class RouteViewSet(AppFilterViewSet):
     serializer_class = serializers.RouteSerializer
 
     def get_object(self):
-        return get_object_or_404(self.get_app().route_set, name=self.kwargs["name"])
+        app = get_object_or_404(models.app.App, id=self.kwargs['id'])
+        route = get_object_or_404(app.route_set, name=self.kwargs["name"])
+        route.app = app
+        self.check_object_permissions(self.request, route)
+        return route
 
     @transaction.atomic
     def upsert(self, request, **kwargs):

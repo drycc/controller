@@ -98,9 +98,12 @@ class AddonConnectionViewSet(AppFilterViewSet):
     """A viewset for addon connection scoped under an application."""
 
     def get_object(self):
-        app = self.get_app()
-        return get_object_or_404(
+        app = get_object_or_404(models.app.App, id=self.kwargs['id'])
+        instance = get_object_or_404(
             models.addon.AddonInstance, app=app, name=self.kwargs['name'])
+        instance.app = app
+        self.check_object_permissions(self.request, instance)
+        return instance
 
     def retrieve(self, request, *args, **kwargs):
         data = self.get_object().get_conn()
