@@ -1,19 +1,22 @@
 import importlib
+import logging
 import math
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import requests
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
+from django.utils import timezone as django_timezone
 
 from api.models.app import App
 from api.models.config import Config
 from api.models.gateway import Gateway
 from api.models.usage import UsageOutbox
 from api.models.volume import Volume
-from api.usage import build_usage_event
+from api.usage import build_usage_event, deliver_pending_usage
 
 
 class UsageOutboxModelTest(TestCase):
@@ -375,3 +378,364 @@ class UsageProducerTest(SimpleTestCase):
             event['identifier'],
             'b05b6be5748030076ebb6cc4971999ba13bc6c1c15bd3e93332cfe154ac48eff',
         )
+
+
+class UsageDeliveryTest(TransactionTestCase):
+
+    def create_outbox(self, number=1, **overrides):
+        identifier = f'{number:064x}'
+        values = {
+            'identifier': identifier,
+            'payload': {'identifier': identifier, 'usage': number},
+            'available_at': django_timezone.now() - timedelta(minutes=1),
+        }
+        values.update(overrides)
+        return UsageOutbox.objects.create(**values)
+
+    @staticmethod
+    def response_for(payloads, status='accepted'):
+        return {
+            'results': [
+                {'identifier': event['identifier'], 'status': status}
+                for event in payloads
+            ],
+        }
+
+    def deliver(self, response=None, side_effect=None, limit=1000):
+        with mock.patch('api.usage.ManagerAPI') as manager:
+            if side_effect is not None:
+                manager.return_value.send_usage.side_effect = side_effect
+            else:
+                manager.return_value.send_usage.return_value = response
+            delivered = deliver_pending_usage(limit=limit)
+        return delivered, manager.return_value.send_usage
+
+    def test_maps_all_event_statuses_and_counts_only_delivered(self):
+        rows = [self.create_outbox(number) for number in range(1, 5)]
+        response = {'results': [
+            {'identifier': rows[0].identifier, 'status': 'accepted'},
+            {'identifier': rows[1].identifier, 'status': 'pending'},
+            {'identifier': rows[2].identifier, 'status': 'duplicate'},
+            {'identifier': rows[3].identifier, 'status': 'rejected'},
+        ]}
+
+        delivered, send = self.deliver(response=response)
+
+        self.assertEqual(delivered, 3)
+        self.assertEqual(
+            send.call_args.args[0], [row.payload for row in rows])
+        for row in rows:
+            row.refresh_from_db()
+        self.assertEqual(
+            [row.status for row in rows],
+            ['delivered', 'delivered', 'delivered', 'failed'])
+        for row in rows[:3]:
+            self.assertIsNotNone(row.delivered_at)
+            self.assertEqual(row.last_error, '')
+        self.assertIsNone(rows[3].delivered_at)
+        self.assertEqual(rows[3].last_error, 'Dashboard rejected event')
+        self.assertTrue(all(row.attempts == 1 for row in rows))
+
+    def test_limit_claims_only_the_oldest_due_rows(self):
+        now = django_timezone.now()
+        rows = [
+            self.create_outbox(
+                number, available_at=now - timedelta(minutes=4 - number))
+            for number in range(1, 4)
+        ]
+
+        delivered, send = self.deliver(
+            side_effect=lambda payloads: self.response_for(payloads), limit=2)
+
+        self.assertEqual(delivered, 2)
+        self.assertEqual(
+            send.call_args.args[0], [rows[0].payload, rows[1].payload])
+        for row in rows:
+            row.refresh_from_db()
+        self.assertEqual([row.status for row in rows], ['delivered', 'delivered', 'pending'])
+        self.assertEqual([row.attempts for row in rows], [1, 1, 0])
+        self.assertLess(rows[2].available_at, now)
+
+    def test_acknowledgement_loss_retries_identical_payload_until_duplicate(self):
+        row = self.create_outbox()
+        original_payload = row.payload.copy()
+        sent = []
+
+        def respond(payloads):
+            sent.append([event.copy() for event in payloads])
+            if len(sent) == 1:
+                raise requests.exceptions.Timeout('response lost')
+            return self.response_for(payloads, status='duplicate')
+
+        with mock.patch('api.usage.ManagerAPI') as manager:
+            manager.return_value.send_usage.side_effect = respond
+            self.assertEqual(deliver_pending_usage(), 0)
+            row.refresh_from_db()
+            self.assertEqual(row.status, 'pending')
+            self.assertEqual(row.attempts, 1)
+            self.assertEqual(row.payload, original_payload)
+            self.assertGreater(row.available_at, django_timezone.now())
+
+            UsageOutbox.objects.filter(pk=row.pk).update(
+                available_at=django_timezone.now() - timedelta(seconds=1))
+            self.assertEqual(deliver_pending_usage(), 1)
+
+        row.refresh_from_db()
+        self.assertEqual(row.status, 'delivered')
+        self.assertEqual(row.attempts, 2)
+        self.assertEqual(row.payload, original_payload)
+        self.assertEqual(sent, [[original_payload], [original_payload]])
+
+    @staticmethod
+    def http_error(status_code):
+        response = requests.Response()
+        response.status_code = status_code
+        response.url = 'https://manager.example.test/usage/'
+        return requests.exceptions.HTTPError(response=response)
+
+    def assert_retryable(self, row, delivered):
+        self.assertEqual(delivered, 0)
+        row.refresh_from_db()
+        self.assertEqual(row.status, 'pending')
+        self.assertEqual(row.attempts, 1)
+        self.assertIsNone(row.delivered_at)
+        self.assertGreater(row.available_at, django_timezone.now())
+        self.assertTrue(row.last_error)
+
+    def test_invalid_result_coverage_leaves_the_entire_batch_retryable(self):
+        cases = (
+            'missing', 'unknown', 'duplicate', 'invalid_status', 'invalid_status_type',
+            'invalid_entry',
+        )
+        for index, case in enumerate(cases):
+            with self.subTest(case=case):
+                first = self.create_outbox(10 + index * 2)
+                second = self.create_outbox(11 + index * 2)
+                valid_first = {'identifier': first.identifier, 'status': 'accepted'}
+                valid_second = {'identifier': second.identifier, 'status': 'accepted'}
+                responses = {
+                    'missing': {'results': [valid_first]},
+                    'unknown': {'results': [
+                        valid_first, valid_second,
+                        {'identifier': 'f' * 64, 'status': 'accepted'},
+                    ]},
+                    'duplicate': {'results': [valid_first, valid_first]},
+                    'invalid_status': {'results': [
+                        valid_first, {'identifier': second.identifier, 'status': 'unknown'},
+                    ]},
+                    'invalid_status_type': {'results': [
+                        valid_first, {'identifier': second.identifier, 'status': []},
+                    ]},
+                    'invalid_entry': {'results': [valid_first, 'not-an-object']},
+                }
+
+                delivered, _ = self.deliver(response=responses[case])
+
+                self.assert_retryable(first, delivered)
+                self.assert_retryable(second, 0)
+                UsageOutbox.objects.filter(pk__in=[first.pk, second.pk]).delete()
+
+    def test_malformed_success_bodies_and_json_are_retryable(self):
+        cases = [
+            None,
+            [],
+            {},
+            {'results': None},
+            {'results': [{'identifier': None, 'status': 'accepted'}]},
+            {'results': [{'identifier': '1' * 64}]},
+        ]
+        for number, response in enumerate(cases, start=20):
+            with self.subTest(response=response):
+                row = self.create_outbox(number)
+
+                delivered, _ = self.deliver(response=response)
+
+                self.assert_retryable(row, delivered)
+                row.delete()
+
+        row = self.create_outbox(30)
+        delivered, _ = self.deliver(side_effect=ValueError('malformed JSON'))
+        self.assert_retryable(row, delivered)
+
+    def test_retryable_http_and_network_failures_back_off(self):
+        cases = [
+            self.http_error(401), self.http_error(403), self.http_error(429),
+            self.http_error(500), self.http_error(503), self.http_error(200),
+            requests.exceptions.ConnectionError('connection failed'),
+        ]
+        for number, error in enumerate(cases, start=40):
+            with self.subTest(error=error):
+                row = self.create_outbox(number)
+
+                delivered, _ = self.deliver(side_effect=error)
+
+                self.assert_retryable(row, delivered)
+                self.assertLessEqual(len(row.last_error), 2048)
+                row.delete()
+
+    def test_permanent_http_errors_and_redirects_fail_the_batch(self):
+        for number, status_code in enumerate((400, 409, 422, 418, 302), start=50):
+            with self.subTest(status_code=status_code):
+                row = self.create_outbox(number)
+
+                delivered, _ = self.deliver(side_effect=self.http_error(status_code))
+
+                self.assertEqual(delivered, 0)
+                row.refresh_from_db()
+                self.assertEqual(row.status, 'failed')
+                self.assertEqual(row.attempts, 1)
+                self.assertIsNone(row.delivered_at)
+                self.assertEqual(row.last_error, f'Manager returned HTTP {status_code}')
+                row.delete()
+
+    def test_http_runs_outside_the_claim_transaction_and_lease_excludes_overlap(self):
+        row = self.create_outbox(60)
+        before_http = django_timezone.now()
+        nested_results = []
+
+        def respond(payloads):
+            self.assertFalse(transaction.get_connection().in_atomic_block)
+            row.refresh_from_db()
+            self.assertEqual(row.attempts, 1)
+            self.assertGreaterEqual(
+                row.available_at, before_http + timedelta(minutes=9, seconds=59))
+            self.assertLessEqual(
+                row.available_at, before_http + timedelta(minutes=10, seconds=1))
+            nested_results.append(deliver_pending_usage())
+            return self.response_for(payloads)
+
+        delivered, _ = self.deliver(side_effect=respond)
+
+        self.assertEqual(delivered, 1)
+        self.assertEqual(nested_results, [0])
+        row.refresh_from_db()
+        self.assertEqual(row.status, 'delivered')
+
+    def test_crashed_worker_lease_expires_and_a_new_process_can_claim(self):
+        row = self.create_outbox(61)
+        original_payload = row.payload.copy()
+        with mock.patch('api.usage.ManagerAPI') as manager:
+            manager.return_value.send_usage.side_effect = RuntimeError('process died')
+            with self.assertRaisesRegex(RuntimeError, 'process died'):
+                deliver_pending_usage()
+
+            row.refresh_from_db()
+            self.assertEqual(row.status, 'pending')
+            self.assertEqual(row.attempts, 1)
+            self.assertGreater(
+                row.available_at, django_timezone.now() + timedelta(minutes=9))
+            self.assertEqual(deliver_pending_usage(), 0)
+
+            UsageOutbox.objects.filter(pk=row.pk).update(
+                available_at=django_timezone.now() - timedelta(seconds=1))
+            manager.return_value.send_usage.side_effect = None
+            manager.return_value.send_usage.return_value = self.response_for(
+                [original_payload])
+            self.assertEqual(deliver_pending_usage(), 1)
+
+        row.refresh_from_db()
+        self.assertEqual(row.status, 'delivered')
+        self.assertEqual(row.attempts, 2)
+        self.assertEqual(row.payload, original_payload)
+
+    def test_retry_backoff_is_exponential_jittered_capped_and_unbounded(self):
+        fixed_now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+        cases = [(0, 90), (1, 150), (5, 1950), (6, 3600), (100, 3600)]
+        for index, (attempts, delay) in enumerate(cases, start=70):
+            with self.subTest(attempts=attempts):
+                row = self.create_outbox(
+                    index, attempts=attempts,
+                    available_at=fixed_now - timedelta(seconds=1))
+                with mock.patch('api.usage.timezone.now', return_value=fixed_now), \
+                        mock.patch('api.usage.random.uniform', return_value=30):
+                    delivered, _ = self.deliver(
+                        side_effect=requests.exceptions.Timeout('timeout'))
+
+                self.assertEqual(delivered, 0)
+                row.refresh_from_db()
+                self.assertEqual(row.status, 'pending')
+                self.assertEqual(row.attempts, attempts + 1)
+                self.assertEqual(row.available_at, fixed_now + timedelta(seconds=delay))
+
+    def test_late_worker_completion_cannot_regress_delivered_rows(self):
+        for number, outcome in ((80, 'rejected'), (81, 'timeout')):
+            with self.subTest(outcome=outcome):
+                row = self.create_outbox(number)
+                acknowledged_at = django_timezone.now()
+
+                def complete_elsewhere(payloads):
+                    UsageOutbox.objects.filter(identifier=payloads[0]['identifier']).update(
+                        status='delivered', delivered_at=acknowledged_at)
+                    if outcome == 'timeout':
+                        raise requests.exceptions.Timeout('late timeout')
+                    return {
+                        'results': [{
+                            'identifier': payloads[0]['identifier'], 'status': 'rejected',
+                        }],
+                    }
+
+                delivered, _ = self.deliver(side_effect=complete_elsewhere)
+
+                self.assertEqual(delivered, 0)
+                row.refresh_from_db()
+                self.assertEqual(row.status, 'delivered')
+                self.assertEqual(row.delivered_at, acknowledged_at)
+
+    def test_stale_retry_cannot_overwrite_a_newer_claim_lease(self):
+        row = self.create_outbox(82)
+        newer_lease = django_timezone.now() + timedelta(minutes=20)
+
+        def complete_elsewhere(payloads):
+            UsageOutbox.objects.filter(identifier=payloads[0]['identifier']).update(
+                attempts=2, available_at=newer_lease)
+            raise requests.exceptions.Timeout('old worker timeout')
+
+        delivered, _ = self.deliver(side_effect=complete_elsewhere)
+
+        self.assertEqual(delivered, 0)
+        row.refresh_from_db()
+        self.assertEqual(row.status, 'pending')
+        self.assertEqual(row.attempts, 2)
+        self.assertEqual(row.available_at, newer_lease)
+
+    def test_logs_and_stored_errors_redact_credentials_and_response_bodies(self):
+        row = self.create_outbox(90)
+        secret = 'Bearer oauth-access-token-passport-secret'
+        error = requests.exceptions.Timeout(f'Authorization: {secret}')
+
+        previous_log_level = logging.root.manager.disable
+        logging.disable(logging.NOTSET)
+        try:
+            with self.assertLogs('api.usage', level='INFO') as logs:
+                delivered, _ = self.deliver(side_effect=error)
+        finally:
+            logging.disable(previous_log_level)
+
+        self.assertEqual(delivered, 0)
+        row.refresh_from_db()
+        output = '\n'.join(logs.output)
+        self.assertNotIn(secret, output)
+        self.assertNotIn(secret, row.last_error)
+        self.assertNotIn('Authorization', output)
+        self.assertNotIn('Authorization', row.last_error)
+        self.assertIn(row.identifier, output)
+        self.assertIn('attempts=[1]', output)
+
+        UsageOutbox.objects.filter(pk=row.pk).update(
+            status='pending', attempts=0,
+            available_at=django_timezone.now() - timedelta(seconds=1))
+        response_error = self.http_error(400)
+        response_error.response._content = secret.encode()
+        logging.disable(logging.NOTSET)
+        try:
+            with self.assertLogs('api.usage', level='INFO') as logs:
+                delivered, _ = self.deliver(side_effect=response_error)
+        finally:
+            logging.disable(previous_log_level)
+        row.refresh_from_db()
+        output = '\n'.join(logs.output)
+        self.assertEqual(delivered, 0)
+        self.assertEqual(row.status, 'failed')
+        self.assertNotIn(secret, output)
+        self.assertNotIn(secret, row.last_error)
+        self.assertIn('HTTP 400', output)
