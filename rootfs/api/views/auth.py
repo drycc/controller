@@ -12,7 +12,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.viewsets import GenericViewSet
 
 from api import models, serializers
-from api.exceptions import DryccException
+from api.exceptions import ServiceUnavailable
 from api.apps_extra.social_core.backends import OauthCacheManager
 from social_django.utils import psa
 from social_django.views import _do_login
@@ -61,16 +61,22 @@ class AuthLoginView(GenericViewSet):
         # Get token endpoint from OIDC discovery
         token_url = oauth_cache_manager.drycc_oauth.access_token_url()
         client_id, client_secret = oauth_cache_manager.drycc_oauth.get_key_and_secret()
-        response = requests.post(
-            token_url,
-            data={
-                'grant_type': 'password',
-                'client_id': client_id,
-                'client_secret': client_secret,
-                'username': username,
-                'password': password,
-            },
-        )
+        try:
+            response = requests.post(
+                token_url,
+                data={
+                    'grant_type': 'password',
+                    'client_id': client_id,
+                    'client_secret': client_secret,
+                    'username': username,
+                    'password': password,
+                },
+                timeout=(5, 30),
+            )
+        except requests.exceptions.RequestException as e:
+            raise ServiceUnavailable("Authentication service unavailable") from e
+        if response.status_code >= 500:
+            raise ServiceUnavailable("Authentication service unavailable")
         if response.status_code != 200:
             content_type = response.headers.get('Content-Type', '')
             if 'application/json' in content_type:
@@ -78,7 +84,11 @@ class AuthLoginView(GenericViewSet):
                     return JsonResponse(response.json(), status=response.status_code)
                 except ValueError:
                     pass
-            raise DryccException(response.text or "Authentication failed")
+            return HttpResponse(
+                response.text or "Authentication failed",
+                status=response.status_code,
+                content_type=content_type or None,
+            )
         state = uuid.uuid4().hex
         oauth_cache_manager.set_state(key, state)
         oauth_cache_manager.set_token(state, response.json())
