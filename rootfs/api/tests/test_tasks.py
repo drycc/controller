@@ -3,6 +3,7 @@ import uuid
 from unittest import mock
 
 import requests_mock
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db import transaction
@@ -46,6 +47,17 @@ class CeleryConfigTest(SimpleTestCase):
             'exchange': 'controller.priority',
             'routing_key': 'controller.priority.high',
         })
+
+    def test_run_pipeline_time_limits_cover_pipeline_budget(self):
+        soft_limit = run_pipeline.soft_time_limit
+        hard_limit = run_pipeline.time_limit
+
+        self.assertEqual(celery_app.conf.task_time_limit, 1800)
+        self.assertEqual(soft_limit, 16200)
+        self.assertEqual(hard_limit, 16500)
+        self.assertLess(soft_limit, hard_limit)
+        self.assertGreater(
+            hard_limit, 4 * settings.DRYCC_PILELINE_RUN_TIMEOUT + 30 * 60)
 
 
 @requests_mock.Mocker(real_http=True, adapter=adapter)

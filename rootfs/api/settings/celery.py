@@ -12,6 +12,14 @@ class Config(object):
     result_serializer = 'json'
     task_track_started = True
     task_time_limit = 30 * 60
+    # Cover four serial one-hour runners and a 30-minute deployment. The extra
+    # five minutes after the soft limit persists state and releases deploy locks.
+    task_annotations = {
+        'api.tasks.run_pipeline': {
+            'soft_time_limit': 4 * 60 * 60 + 30 * 60,
+            'time_limit': 4 * 60 * 60 + 35 * 60,
+        },
+    }
     worker_max_tasks_per_child = 200
     worker_prefetch_multiplier = 1
     result_expires = 24 * 60 * 60
