@@ -2,6 +2,7 @@
 import uuid
 import logging
 from typing import List, Dict
+import requests
 from django.contrib.auth import get_user_model
 from django.core import signals
 from celery import shared_task
@@ -170,19 +171,19 @@ def mount_app(app_id: str, user_id: int, volume_id: str, path: dict):
     autoretry_for=(ServiceUnavailable, ),
     retry_kwargs={'max_retries': 3}
 )
-def dispatch_alert_message(usernames: List[str], message: Dict):
+def dispatch_alert_message(username: str, message: dict):
     task_id = uuid.uuid4().hex
     signals.request_started.send(sender=task_id)
     try:
-        client = clients.PassportAPI()
-        for username in usernames:
-            try:
-                client.send_message(username, message)
-            except Exception as e:
-                logger.warning("dispatch_alert_message: %s -> %s failed: %s",
-                               message.get("title"), username, e)
-    except Exception as e:
+        clients.PassportAPI().send_message(username, message)
+    except requests.exceptions.RequestException as e:
         signals.got_request_exception.send(sender=task_id)
-        raise e
+        if isinstance(e, requests.exceptions.HTTPError) and (
+                e.response.status_code != 429 and e.response.status_code < 500):
+            raise
+        raise ServiceUnavailable(str(e)) from e
+    except Exception:
+        signals.got_request_exception.send(sender=task_id)
+        raise
     else:
         signals.request_finished.send(sender=task_id)

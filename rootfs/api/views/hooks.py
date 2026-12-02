@@ -2,6 +2,7 @@
 Hook views for external integrations.
 """
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from rest_framework import status
@@ -137,7 +138,10 @@ class AlertsHookViewSet(BaseServiceViewSet):
         if usernames:
             from api.tasks import dispatch_alert_message
             for alert in payload.get("alerts") or []:
-                dispatch_alert_message.delay(usernames, alert)
+                for username in usernames:
+                    transaction.on_commit(
+                        lambda username=username, alert=alert: dispatch_alert_message.delay(
+                            username, alert))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @staticmethod
