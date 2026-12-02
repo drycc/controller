@@ -509,3 +509,5 @@ QUICKWIT_LOG_INDEX_PREFIX = os.environ.get('QUICKWIT_LOG_INDEX_PREFIX', None)
 # Workflow-manager Configuration Options
 # for example https://manager.drycc.cc/v1/clusters/{cluster_id}
 WORKFLOW_MANAGER_URL = os.environ.get('WORKFLOW_MANAGER_URL', None)
+DRYCC_USAGE_OUTBOX_RETENTION_SECONDS = int(os.environ.get(
+    'DRYCC_USAGE_OUTBOX_RETENTION_SECONDS', 604800))

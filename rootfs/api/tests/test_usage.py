@@ -1150,3 +1150,114 @@ class UsageDeliveryTest(TransactionTestCase):
         self.assertNotIn(secret, output)
         self.assertNotIn(secret, row.last_error)
         self.assertIn('HTTP 400', output)
+
+
+class UsageRecoveryCommandTest(TransactionTestCase):
+
+    module = 'api.management.commands.upload_pending_usage'
+
+    def create_outbox(self, number=1, **overrides):
+        identifier = f'{number:064x}'
+        values = {
+            'identifier': identifier,
+            'payload': {'identifier': identifier, 'usage': number},
+            'available_at': django_timezone.now() - timedelta(minutes=1),
+        }
+        values.update(overrides)
+        return UsageOutbox.objects.create(**values)
+
+    def test_drains_past_zero_delivery_batches_until_no_due_rows_remain(self):
+        now = django_timezone.now() - timedelta(minutes=1)
+        UsageOutbox.objects.bulk_create([
+            UsageOutbox(
+                identifier=f'{number:064x}',
+                payload={'identifier': f'{number:064x}', 'usage': number},
+                available_at=now,
+            ) for number in range(1, 1002)
+        ])
+        response = requests.Response()
+        response.status_code = 400
+        last_identifier = f'{1001:064x}'
+        with mock.patch('api.usage.ManagerAPI') as manager, \
+                mock.patch(f'{self.module}.deliver_pending_usage',
+                           wraps=deliver_pending_usage) as deliver:
+            manager.return_value.send_usage.side_effect = [
+                requests.exceptions.HTTPError(response=response),
+                {'results': [{'identifier': last_identifier, 'status': 'accepted'}]},
+            ]
+            call_command('upload_pending_usage')
+
+        self.assertEqual(deliver.call_args_list, [
+            mock.call(limit=1000), mock.call(limit=1000),
+        ])
+        self.assertEqual(UsageOutbox.objects.filter(status='failed').count(), 1000)
+        self.assertEqual(
+            UsageOutbox.objects.get(identifier=last_identifier).status, 'delivered')
+
+    def test_backoff_rows_stop_drain_after_finite_calls(self):
+        row = self.create_outbox()
+        with mock.patch('api.usage.ManagerAPI') as manager, \
+                mock.patch(f'{self.module}.deliver_pending_usage',
+                           wraps=deliver_pending_usage) as deliver:
+            manager.return_value.send_usage.side_effect = requests.exceptions.Timeout(
+                'manager unavailable')
+            call_command('upload_pending_usage')
+
+        self.assertEqual(deliver.call_count, 1)
+        row.refresh_from_db()
+        self.assertEqual(row.status, 'pending')
+        self.assertGreater(row.available_at, django_timezone.now())
+
+    def test_purges_only_delivered_rows_older_than_default_retention(self):
+        now = django_timezone.now()
+        expired = self.create_outbox(
+            1, status='delivered', delivered_at=now - timedelta(days=8))
+        recent = self.create_outbox(
+            2, status='delivered', delivered_at=now - timedelta(days=6))
+        pending = self.create_outbox(
+            3, status='pending', available_at=now + timedelta(days=1),
+            delivered_at=now - timedelta(days=30))
+        failed = self.create_outbox(
+            4, status='failed', delivered_at=now - timedelta(days=30))
+
+        with mock.patch(f'{self.module}.deliver_pending_usage', return_value=0):
+            call_command('upload_pending_usage')
+
+        self.assertFalse(UsageOutbox.objects.filter(pk=expired.pk).exists())
+        self.assertEqual(
+            set(UsageOutbox.objects.values_list('pk', flat=True)),
+            {recent.pk, pending.pk, failed.pk})
+        failed.refresh_from_db()
+        self.assertEqual(failed.status, 'failed')
+
+    def test_retry_failed_preserves_event_and_makes_it_immediately_due(self):
+        row = self.create_outbox(
+            status='failed', attempts=3,
+            available_at=django_timezone.now() + timedelta(hours=1),
+            delivered_at=django_timezone.now() - timedelta(hours=1),
+            last_error='permanent rejection')
+        original_identifier = row.identifier
+        original_payload = row.payload.copy()
+        observed = {}
+
+        def deliver(limit):
+            row.refresh_from_db()
+            observed.update(
+                status=row.status, available_at=row.available_at,
+                delivered_at=row.delivered_at)
+            return deliver_pending_usage(limit=limit)
+
+        with mock.patch('api.usage.ManagerAPI') as manager, \
+                mock.patch(f'{self.module}.deliver_pending_usage', side_effect=deliver):
+            manager.return_value.send_usage.return_value = {'results': [{
+                'identifier': original_identifier, 'status': 'accepted',
+            }]}
+            call_command('upload_pending_usage', '--retry-failed')
+
+        self.assertEqual(observed['status'], 'pending')
+        self.assertLessEqual(observed['available_at'], django_timezone.now())
+        self.assertIsNone(observed['delivered_at'])
+        row.refresh_from_db()
+        self.assertEqual(row.status, 'delivered')
+        self.assertEqual(row.identifier, original_identifier)
+        self.assertEqual(row.payload, original_payload)
