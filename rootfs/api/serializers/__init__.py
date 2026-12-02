@@ -190,6 +190,10 @@ class AuthSerializer(serializers.Serializer):
     )
 
 
+class AuthTokenSerializer(serializers.Serializer):
+    access_token = serializers.CharField()
+
+
 class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
@@ -267,6 +271,14 @@ class AppQuotaSerializer(serializers.Serializer):
     used = serializers.JSONField(default=dict)
 
 
+class AppRunSerializer(serializers.Serializer):
+    ptype = serializers.CharField(default='run')
+    command = serializers.CharField(default='', allow_blank=True, trim_whitespace=False)
+    timeout = serializers.IntegerField(default=3600)
+    expires = serializers.IntegerField(default=3600)
+    volumes = serializers.JSONField(required=False)
+
+
 class BuildSerializer(serializers.ModelSerializer):
     """Serialize a :class:`~api.models.build.Build` model."""
 
@@ -327,6 +339,11 @@ class LimitPlanSerializer(serializers.ModelSerializer):
         """Metadata options for a :class:`LimitPlanSerializer`."""
         model = models.limit.LimitSpec
         fields = ['id', 'spec', 'cpu', 'memory', 'features', 'disabled']
+
+
+class HookReceiveSerializer(serializers.Serializer):
+    receive_repo = serializers.CharField()
+    receive_user = serializers.CharField()
 
 
 class ConfigSerializer(serializers.ModelSerializer):
@@ -615,6 +632,10 @@ class CertificateSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 
+class PodDeleteSerializer(serializers.Serializer):
+    pod_ids = serializers.CharField()
+
+
 class PodSerializer(serializers.BaseSerializer):
     name = serializers.CharField(required=False)
     state = serializers.CharField()
@@ -768,6 +789,10 @@ class VolumeSerializer(serializers.ModelSerializer):
     @staticmethod
     def validate_parameters(data):
         return validate_json(data, VOLUMES_SCHEMA, serializers.ValidationError)
+
+
+class QuickwitMSearchSerializer(serializers.Serializer):
+    index = serializers.ListField(child=serializers.CharField())
 
 
 class MetricSerializer(serializers.Serializer):

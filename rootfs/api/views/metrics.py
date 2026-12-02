@@ -21,7 +21,8 @@ from django.views.generic import View
 from django.http.response import JsonResponse, StreamingHttpResponse
 from channels.db import database_sync_to_async
 
-from api import models, monitor
+from api import models, monitor, serializers
+from api.exceptions import error_response
 from api.views.app import AppFilterViewSet
 from api.viewsets import BaseServiceView
 from api import __version__
@@ -142,12 +143,30 @@ class QuickwitProxyView(BaseServiceView):
 
     async def msearch(self, request, workspace):
         base_url = settings.QUICKWIT_SEARCHER_URL
-        json_lines = request.body.decode('utf-8').strip().split('\n')
+        try:
+            json_lines = request.body.decode('utf-8').strip().split('\n')
+        except UnicodeDecodeError:
+            error = error_response(
+                'VALIDATION_ERROR', 'Validation failed',
+                {'non_field_errors': ['Request body must be valid UTF-8.']})
+            return JsonResponse(error.data, status=error.status_code)
         for i, json_line in enumerate(json_lines):
             if i % 2 == 0:
-                request_header = json.loads(json_line)
+                try:
+                    request_header = json.loads(json_line)
+                except json.JSONDecodeError:
+                    error = error_response(
+                        'VALIDATION_ERROR', 'Validation failed',
+                        {'non_field_errors': [f'Invalid JSON on line {i + 1}.']})
+                    return JsonResponse(error.data, status=error.status_code)
+                input_serializer = serializers.QuickwitMSearchSerializer(data=request_header)
+                if not input_serializer.is_valid():
+                    error = error_response(
+                        'VALIDATION_ERROR', 'Validation failed', input_serializer.errors)
+                    return JsonResponse(error.data, status=error.status_code)
+                indexes = input_serializer.validated_data['index']
                 request_header['index'] = ",".join(
-                    [await self.get_app_indexes(workspace, i) for i in request_header['index']]
+                    [await self.get_app_indexes(workspace, index) for index in indexes]
                 ).split(",")
                 json_lines[i] = json.dumps(request_header)
         url, params = urljoin(

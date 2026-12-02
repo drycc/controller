@@ -185,3 +185,26 @@ class AuthLoginTest(DryccTransactionTestCase):
         self.assertEqual(mock_post.call_args.kwargs.get('timeout'), (5, 30))
         key = json.loads(response.content)['key']
         self.assertIsNotNone(key)
+
+
+class AuthTokenTest(DryccTransactionTestCase):
+
+    @mock.patch('api.views.auth.oauth_cache_manager.get_user')
+    def test_token_rejects_malformed_json(self, mock_get_user):
+        invalid_bodies = (
+            b'',
+            b'{',
+            b'\xff',
+            b'{}',
+            b'[]',
+            b'{"access_token": ["not-a-string"]}',
+        )
+
+        for body in invalid_bodies:
+            with self.subTest(body=body):
+                response = self.client.post(
+                    '/v2/auth/token/', data=body, content_type='application/json')
+                self.assertEqual(response.status_code, 400, response.content)
+                payload = json.loads(response.content)
+                self.assertEqual(payload['error']['code'], 'VALIDATION_ERROR')
+        mock_get_user.assert_not_called()

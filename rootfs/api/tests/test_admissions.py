@@ -2,9 +2,11 @@ import os
 import json
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from rest_framework.test import APIRequestFactory
 from api.models.app import App
 from api import admissions
 from api.tests import adapter, TEST_ROOT, DryccTransactionTestCase
+from api.views.admission import AdmissionWebhookViewSet
 import requests_mock
 
 User = get_user_model()
@@ -30,6 +32,26 @@ class AdmissionsTest(DryccTransactionTestCase):
     def tearDown(self):
         # make sure every test has a clean slate for k8s mocking
         cache.clear()
+
+    def test_handle_rejects_malformed_admission_review(self, requests_mock):
+        invalid_bodies = (
+            b'',
+            b'{',
+            b'\xff',
+            b'{}',
+            b'{"request": {}}',
+            b'[]',
+            b'{"request": []}',
+        )
+        view = AdmissionWebhookViewSet.as_view({'post': 'handle'})
+
+        for body in invalid_bodies:
+            with self.subTest(body=body):
+                request = APIRequestFactory().post(
+                    '/mutate/invalid', data=body, content_type='application/json')
+                response = view(request, key='invalid')
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertEqual(response.data['error']['code'], 'VALIDATION_ERROR')
 
     def test_admissions_scale(self, requests_mock):
         app_id = self.create_app("myapp")

@@ -276,6 +276,17 @@ class PodTest(DryccTransactionTestCase):
         response = self.client.get(f"/v2/apps/{app_id}/pods/{pod_name}/describe/")
         self.assertEqual(response.status_code, 400, response.data)
 
+    def test_delete_pods_rejects_invalid_input(self, mock_requests):
+        app_id = self.create_app()
+        url = f"/v2/apps/{app_id}/pods/"
+
+        for body in ({}, {'pod_ids': ['web-pod']}, {'pod_ids': ''}):
+            with self.subTest(body=body):
+                response = self.client.delete(url, body, format='json')
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertEqual(response.data['error']['code'], 'VALIDATION_ERROR')
+                self.assertIn('pod_ids', response.data['error']['details'])
+
     def test_container_errors(self, mock_requests):
         app_id = self.create_app()
 

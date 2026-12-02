@@ -382,6 +382,23 @@ class HookTest(DryccTransactionTestCase):
         self.assertIn('values', response.data)
         self.assertEqual(values, response.data['values'])
 
+    def test_hooks_reject_invalid_receive_fields(self, mock_requests):
+        app_id = self.create_app()
+        self.client.credentials(HTTP_AUTHORIZATION='Bearer autotest')
+        invalid_bodies = [
+            ({}, 'receive_repo'),
+            ({'receive_repo': app_id}, 'receive_user'),
+            ({'receive_repo': [app_id], 'receive_user': 'autotest'}, 'receive_repo'),
+        ]
+
+        for url in ('/v2/hooks/build', '/v2/hooks/config'):
+            for body, field in invalid_bodies:
+                with self.subTest(url=url, field=field):
+                    response = self.client.post(url, body, format='json')
+                    self.assertEqual(response.status_code, 400, response.data)
+                    self.assertEqual(response.data['error']['code'], 'VALIDATION_ERROR')
+                    self.assertIn(field, response.data['error']['details'])
+
     def test_admin_can_hook(self, mock_requests):
         """Administrator should be able to create build hooks on non-admin apps.
         """

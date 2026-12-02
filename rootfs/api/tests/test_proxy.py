@@ -5,6 +5,7 @@ These tests verify that app lookups use workspace name
 instead of the legacy username-based approach.
 """
 import asyncio
+import json
 
 from asgiref.sync import async_to_sync
 from django.contrib.auth import get_user_model
@@ -134,6 +135,31 @@ class QuickwitAppIndexesQueryTest(DryccTransactionTestCase):
             ).values_list('id', flat=True)
         )
         self.assertIn('app-qp05', app_ids)
+
+
+class QuickwitMSearchInputTest(DryccTransactionTestCase):
+
+    def test_msearch_rejects_malformed_body(self):
+        self.client.credentials(HTTP_AUTHORIZATION='Bearer autotest')
+        invalid_bodies = (
+            b'',
+            b'\xff',
+            b'not-json\n{}',
+            b'{}\n{}',
+            b'[]\n{}',
+            b'{"index": 1}\n{}',
+        )
+
+        for body in invalid_bodies:
+            with self.subTest(body=body):
+                response = self.client.post(
+                    '/v2/quickwit/drycc/_elastic/_msearch',
+                    data=body,
+                    content_type='application/x-ndjson',
+                )
+                self.assertEqual(response.status_code, 400, response.content)
+                payload = json.loads(response.content)
+                self.assertEqual(payload['error']['code'], 'VALIDATION_ERROR')
 
 
 class PrometheusProxyViewWorkspaceIdTest(DryccTransactionTestCase):

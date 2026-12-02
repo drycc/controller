@@ -103,10 +103,13 @@ class AppViewSet(BaseAppViewSet):
     @action(detail=True, methods=['post'])
     def run(self, request, **kwargs):
         app = self.get_object()
-        ptype = request.data.get('ptype', 'run')
-        command = request.data.get('command', '').split()
-        timeout = int(request.data.get('timeout', 3600))
-        expires = int(request.data.get('expires', 3600))
+        input_serializer = serializers.AppRunSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        data = input_serializer.validated_data
+        ptype = data['ptype']
+        command = data['command'].split()
+        timeout = data['timeout']
+        expires = data['expires']
         if expires == 0 or expires > settings.KUBERNETES_JOB_MAX_TTL_SECONDS_AFTER_FINISHED:
             expires = settings.KUBERNETES_JOB_MAX_TTL_SECONDS_AFTER_FINISHED
         if not command:
@@ -114,7 +117,7 @@ class AppViewSet(BaseAppViewSet):
         release = models.release.Release.latest(app)
         if release is None or release.build is None:
             raise DryccException('no build available, please deploy a release')
-        volumes = request.data.get('volumes', None)
+        volumes = data.get('volumes')
         if volumes:
             volumes = serializers.VolumeSerializer().validate_path(volumes)
         app.run(self.request.user, release.get_deploy_image(ptype),

@@ -8,6 +8,7 @@ from django.contrib.auth import REDIRECT_FIELD_NAME
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import redirect
 from django.views.decorators.csrf import csrf_exempt
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.viewsets import GenericViewSet
 
@@ -98,6 +99,7 @@ class AuthLoginView(GenericViewSet):
 class AuthTokenView(GenericViewSet):
     """Exchange OAuth code for Drycc API token."""
     permission_classes = (AllowAny, )
+    serializer_class = serializers.AuthTokenSerializer
 
     def token(self, request, *args, **kwargs):
         if 'key' in self.kwargs:
@@ -105,8 +107,10 @@ class AuthTokenView(GenericViewSet):
         else:
             try:
                 oauth = json.loads(request.body.decode("utf8"))
-            except json.decoder.JSONDecodeError:
-                return HttpResponse(status=400)
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise ValidationError('Invalid JSON body') from exc
+            input_serializer = self.get_serializer(data=oauth)
+            input_serializer.is_valid(raise_exception=True)
         if oauth and 'access_token' in oauth:
             user = oauth_cache_manager.get_user(oauth['access_token'])
             alias = request.query_params.get('alias', '')

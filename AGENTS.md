@@ -274,6 +274,11 @@ objects are converted there. `KubeHTTPException` 404/409 responses become `NotFo
 Kubernetes HTTP statuses remain internal errors. Views must not collapse all scheduler failures
 into 404 or silently turn failed list requests into empty results.
 
+Custom write actions use dedicated input serializers with `is_valid(raise_exception=True)` instead
+of hand-written indexing, splitting, or numeric conversion. Raw JSON/NDJSON boundaries explicitly
+translate decoding, JSON syntax, container-type, and required-field failures to the same 400
+validation envelope; plain Django proxy views return that envelope through `JsonResponse`.
+
 **DO NOT** create domain-specific exception classes (e.g., `AddonNotFound`). Use `DryccException` with descriptive messages.
 
 ## Serializer Conventions

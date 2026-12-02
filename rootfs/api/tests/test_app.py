@@ -396,6 +396,23 @@ class AppTest(DryccTestCase):
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 204, response.data)
 
+    def test_run_rejects_invalid_input(self, mock_requests):
+        app_id = self.create_app()
+        url = f'/v2/apps/{app_id}/run'
+        invalid_bodies = [
+            ({'command': 'ls', 'timeout': 'soon'}, 'timeout'),
+            ({'command': 'ls', 'expires': {}}, 'expires'),
+            ({'command': ['ls']}, 'command'),
+            ({'command': 'ls', 'ptype': {}}, 'ptype'),
+        ]
+
+        for body, field in invalid_bodies:
+            with self.subTest(field=field):
+                response = self.client.post(url, body, format='json')
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertEqual(response.data['error']['code'], 'VALIDATION_ERROR')
+                self.assertIn(field, response.data['error']['details'])
+
     def test_run_failure(self, mock_requests):
         """Raise a KubeException via scheduler.run"""
         app_id = self.create_app()

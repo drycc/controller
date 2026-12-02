@@ -33,8 +33,9 @@ class PodViewSet(AppFilterViewSet):
 
     def destroy(self, request, **kwargs):
         app_id = self.get_app().id
-        pod_names = request.data.get("pod_ids")
-        pod_names = pod_names.split(",")
+        input_serializer = serializers.PodDeleteSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        pod_names = input_serializer.validated_data['pod_ids'].split(",")
         for pod_name in set(pod_names):
             transaction.on_commit(
                 lambda pod_name=pod_name: delete_pod.delay(app_id, pod_name))
