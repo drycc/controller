@@ -139,6 +139,20 @@ class AppTest(DryccTestCase):
         response = self.client.delete(url)
         self.assertEqual(response.status_code, 204, response.data)
 
+    def test_app_delete_skips_gateway_dependency_refresh(self, mock_requests):
+        app_id = self.create_app()
+        response = self.client.put(
+            f'/v2/apps/{app_id}/gateways/test-gateway/',
+            {'name': 'test-gateway', 'ports': [{'port': 8000, 'protocol': 'HTTP'}]},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+
+        with mock.patch('api.models.tls.TLS.refresh_issuer_to_k8s') as refresh_issuer:
+            response = self.client.delete(f'/v2/apps/{app_id}')
+        self.assertEqual(response.status_code, 204, response.data)
+        refresh_issuer.assert_not_called()
+
     def test_app_name_length(self, mock_requests):
         """
         Test that the app name length cannot be longer than the maximum length dictated by

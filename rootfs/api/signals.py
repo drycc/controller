@@ -180,11 +180,21 @@ def user_changed_handle(sender, instance: User, created=False, update_fields=Non
 @receiver(post_save, sender=Gateway)
 def gateway_changed_handle(
         sender, instance: Gateway, created=False, update_fields=None, **kwargs):
-    if created or (not created and update_fields is None):  # create or delete
+    if created or (not created and update_fields is None):  # create or full update
         for tls in instance.app.tls_set.all():
             tls.refresh_certificate_to_k8s()
         for route in instance.app.route_set.all():
             route.refresh_to_k8s()
+
+
+@receiver(post_delete, sender=Gateway)
+def gateway_deleted_handle(sender, instance: Gateway, **kwargs):
+    if isinstance(kwargs.get('origin'), App):
+        return
+    for tls in instance.app.tls_set.all():
+        tls.refresh_issuer_to_k8s()
+    for route in instance.app.route_set.all():
+        route.refresh_to_k8s()
 
 
 @receiver(signal=[post_save, post_delete], sender=Service)

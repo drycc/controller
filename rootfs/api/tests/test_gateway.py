@@ -301,6 +301,25 @@ class GatewayTest(BaseGatewayTest):
         response = self.client.get('/v2/apps/{}/gateways/'.format(app_id))
         self.assertEqual(response.data["count"], 0, response.data)
 
+    def test_delete_gateway_refreshes_issuer_parent_refs(self):
+        app_id = self.create_app()
+        self.create_gateway(app_id, 'bing-gateway-1', 8000, 'HTTP')
+        self.create_gateway(app_id, 'bing-gateway-2', 8001, 'HTTP')
+
+        response = self.client.delete(
+            f'/v2/apps/{app_id}/gateways/bing-gateway-1/')
+        self.assertEqual(response.status_code, 204, response.data)
+
+        app = App.objects.get(id=app_id)
+        response = app.scheduler.issuer.get(app_id, app_id)
+        parent_refs = response.json()['spec']['acme']['solvers'][0][
+            'http01']['gatewayHTTPRoute']['parentRefs']
+        self.assertEqual(parent_refs, [{
+            'group': 'gateway.networking.k8s.io',
+            'kind': 'Gateway',
+            'name': 'bing-gateway-2',
+        }])
+
     def test_gateway_tls_changes_default_ports(self):
         app_id = self.create_app_with_domain_and_deploy()
         response = self.client.get('/v2/apps/{}/gateways/'.format(app_id))
@@ -492,6 +511,23 @@ class RouteTest(BaseGatewayTest):
         response = self.client.get('/v2/apps/{}/routes/'.format(app_id))
         self.assertEqual(len(response.data["results"][0]["parent_refs"]), 2)
         return ptype, app_id, gateway_name_1, gateway_name_2, port, route_name
+
+    def test_gateway_delete_refreshes_route_parent_refs(self):
+        _, app_id, gateway_name_1, gateway_name_2, port, route_name = (
+            self.test_route_upsert_parent_refs())
+
+        response = self.client.delete(
+            f'/v2/apps/{app_id}/gateways/{gateway_name_1}/')
+        self.assertEqual(response.status_code, 204, response.data)
+
+        route = Route.objects.get(app__id=app_id, name=route_name)
+        response = route.scheduler.httproute.get(app_id, route_name)
+        self.assertEqual(response.json()['spec']['parentRefs'], [{
+            'group': 'gateway.networking.k8s.io',
+            'kind': 'Gateway',
+            'name': gateway_name_2,
+            'sectionName': f'http-{port}',
+        }])
 
     def test_route_upsert_accepts_valid_parent_refs(self):
         app_id = self.create_app()
