@@ -166,7 +166,11 @@ class AppTest(DryccTestCase):
         response = self.client.post('/v2/apps', body)
         self.assertEqual(
             response.data,
-            {'id': ['Ensure this field has no more than 63 characters.']}
+            {'error': {
+                'code': 'VALIDATION_ERROR',
+                'message': 'Validation failed',
+                'details': {'id': ['Ensure this field has no more than 63 characters.']},
+            }}
         )
         self.assertEqual(response.status_code, 400)
 
@@ -358,7 +362,8 @@ class AppTest(DryccTestCase):
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 400, response.data)
         self.assertEqual(
-            str(response.data["detail"]), 'no build available, please deploy a release')
+            str(response.data["error"]["message"]),
+            'no build available, please deploy a release')
 
     @mock.patch('api.models.app.App.run', _mock_run)
     @mock.patch('api.models.app.App.deploy', mock_none)
@@ -380,7 +385,10 @@ class AppTest(DryccTestCase):
         self.assertEqual(response.status_code, 400, response.data)
         self.assertEqual(
             response.data,
-            {'detail': 'command is a required field, or it can be defined in Procfile'}
+            {'error': {
+                'code': 'ERROR',
+                'message': 'command is a required field, or it can be defined in Procfile',
+            }}
         )
 
         # run command

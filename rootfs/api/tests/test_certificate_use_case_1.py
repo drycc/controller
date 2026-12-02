@@ -104,7 +104,8 @@ class CertificateUseCase1Test(DryccTestCase):
             {}
         )
         self.assertEqual(response.status_code, 400, response.data)
-        self.assertEqual(response.data, {'detail': 'domain is a required field'})
+        self.assertEqual(response.data, {'error': {
+            'code': 'ERROR', 'message': 'domain is a required field'}})
 
         # Assert data
         response = self.client.get('{}/{}'.format(self.url, self.name))

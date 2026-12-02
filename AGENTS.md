@@ -267,6 +267,13 @@ This is the established pattern — see `App.create()`, `App.delete()`, etc.
 - `PermissionDenied("message")` — 403 status
 - `get_object_or_404()` — 404 status
 
+All handled HTTP errors use the public `{"error": {"code", "message", "details"?}}`
+envelope from `api.exceptions.custom_exception_handler`; DRF `detail` and bare field-error
+objects are converted there. `KubeHTTPException` 404/409 responses become `NotFound`/`Conflict`,
+5xx responses and scheduler `KubeException` connection failures become `ServiceUnavailable`; other
+Kubernetes HTTP statuses remain internal errors. Views must not collapse all scheduler failures
+into 404 or silently turn failed list requests into empty results.
+
 **DO NOT** create domain-specific exception classes (e.g., `AddonNotFound`). Use `DryccException` with descriptive messages.
 
 ## Serializer Conventions

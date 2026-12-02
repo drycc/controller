@@ -279,6 +279,22 @@ class DomainTest(DryccTestCase):
         response = self.client.delete(url)
         self.assertEqual(response.status_code, 404)
 
+    @mock.patch('idna.encode', side_effect=UnicodeError('invalid IDN'))
+    def test_domain_idn_encoding_error_uses_original_name(self, mock_encode):
+        response = self.client.delete(
+            f'/v2/apps/{self.app_id}/domains/missing.example.com')
+
+        self.assertEqual(response.status_code, 404, response.data)
+        self.assertEqual(response.data['error']['code'], 'NOT_FOUND')
+
+    @mock.patch('idna.encode', side_effect=RuntimeError('broken IDN encoder'))
+    def test_domain_idn_unexpected_error_is_not_suppressed(self, mock_encode):
+        response = self.client.delete(
+            f'/v2/apps/{self.app_id}/domains/missing.example.com')
+
+        self.assertEqual(response.status_code, 500, response.data)
+        self.assertEqual(response.data['error']['code'], 'INTERNAL_ERROR')
+
     def test_delete_domain_does_not_remove_latest(self):
         """https://github.com/drycc/drycc/issues/3239"""
         url = '/v2/apps/{app_id}/domains'.format(app_id=self.app_id)

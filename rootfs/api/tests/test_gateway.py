@@ -688,7 +688,8 @@ class RouteTest(BaseGatewayTest):
         )
         self.assertEqual(response.status_code, 400)
         self.assertEqual(
-            response.data['non_field_errors'][0], 'this listener has already been referenced')
+            response.data['error']['details']['non_field_errors'][0],
+            'this listener has already been referenced')
 
     def test_route_upsert_remove_parent_refs(self):
         ptype, app_id, _, gateway_name_2, port, route_name = self.test_route_upsert_parent_refs()

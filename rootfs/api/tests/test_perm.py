@@ -143,7 +143,7 @@ class TestWorkspacePerm(DryccTestCase):
         )
         self.assertEqual(response.status_code, 400, response.data)
         self.assertEqual(
-            str(response.data['detail']),
+            str(response.data['error']['message']),
             'no build available, please deploy a release',
         )
 
@@ -187,7 +187,7 @@ class TestWorkspacePerm(DryccTestCase):
         )
         self.assertEqual(response.status_code, 403, response.data)
         self.assertEqual(
-            str(response.data['detail']),
+            str(response.data['error']['message']),
             'you must be an admin of the current workspace',
         )
 

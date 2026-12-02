@@ -440,7 +440,7 @@ class ConfigTest(DryccTransactionTestCase):
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 400, response.data)
         self.assertEqual(
-            str(response.data["limits"][0]),
+            str(response.data["error"]["details"]["limits"][0]),
             CONFIG_LIMITS_MISMATCH_MSG.format("not-exist")
         )
 
@@ -767,7 +767,9 @@ class ConfigTest(DryccTransactionTestCase):
         }
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 422)
-        self.assertEqual(str(response.data["detail"]), "no-exists does not exist under limits")
+        self.assertEqual(
+            str(response.data["error"]["message"]),
+            "no-exists does not exist under limits")
         # scale up
         body = {'web': 3}
         response = self.client.post(f"/v2/apps/{app_id}/ptypes/scale", body)
@@ -781,7 +783,8 @@ class ConfigTest(DryccTransactionTestCase):
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 422)
         self.assertEqual(
-            str(response.data["detail"]), "the web has already been used and cannot be deleted")
+            str(response.data["error"]["message"]),
+            "the web has already been used and cannot be deleted")
 
     def call_command(self, *args, **kwargs):
         out = StringIO()

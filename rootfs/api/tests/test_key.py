@@ -115,7 +115,11 @@ class KeyTest(DryccTestCase):
 
     def test_bad_key(self):
         response = self._check_bad_key(BAD_KEY)
-        self.assertEqual(response.data, {'public': ['Key contains invalid base64 chars']})
+        self.assertEqual(response.data, {'error': {
+            'code': 'VALIDATION_ERROR',
+            'message': 'Validation failed',
+            'details': {'public': ['Key contains invalid base64 chars']},
+        }})
 
     def _check_duplicate_fingerprint(self, pubkey, pubkey2):
         """
@@ -131,7 +135,11 @@ class KeyTest(DryccTestCase):
         body = {'id': 'mykey2@box.local', 'public': pubkey}
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 400, response.data)
-        self.assertEqual(response.data, {'public': ['Public Key is already in use']}, response.data)  # noqa
+        self.assertEqual(response.data, {'error': {
+            'code': 'VALIDATION_ERROR',
+            'message': 'Validation failed',
+            'details': {'public': ['Public Key is already in use']},
+        }}, response.data)
 
         body = {'id': 'mykey3@box.local', 'public': pubkey2}
         response = self.client.post(url, body)
@@ -153,7 +161,11 @@ class KeyTest(DryccTestCase):
         body = {'id': 'duplicae@box.local', 'public': RSA_PUBKEY2}
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 400, response.data)
-        self.assertEqual(response.data, {'id': ['SSH Key with this id already exists.']}, response.data)  # noqa
+        self.assertEqual(response.data, {'error': {
+            'code': 'VALIDATION_ERROR',
+            'message': 'Validation failed',
+            'details': {'id': ['SSH Key with this id already exists.']},
+        }}, response.data)
 
     def test_rsa_key_str(self):
         """Test the text representation of a key"""

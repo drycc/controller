@@ -48,7 +48,8 @@ class PodTest(DryccTransactionTestCase):
         response = self.client.post(
             f"/v2/apps/{app_id}/ptypes/clean", {'ptypes': 'web'})
         self.assertEqual(response.status_code, 400, response.data)
-        self.assertEqual(response.data, {'detail': 'ptype web should not garbage.'})
+        self.assertEqual(response.data, {'error': {
+            'code': 'ERROR', 'message': 'ptype web should not garbage.'}})
 
     def test_container_api_heroku(self, mock_requests):
         app_id = self.create_app()

@@ -323,7 +323,8 @@ class ReleaseTest(DryccTransactionTestCase):
         response = self.client.post(
             f"/v2/apps/{app_id}/releases/deploy/", {'ptypes': 'missing'})
         self.assertEqual(response.status_code, 400, response.data)
-        self.assertEqual(response.data, {'detail': 'process type missing is not exists'})
+        self.assertEqual(response.data, {'error': {
+            'code': 'ERROR', 'message': 'process type missing is not exists'}})
 
     def test_release_rollback(self, mock_requests):
         app_id = self.create_app()
@@ -332,7 +333,8 @@ class ReleaseTest(DryccTransactionTestCase):
         url = f"/v2/apps/{app_id}/releases/rollback/"
         response = self.client.post(url)
         self.assertEqual(response.status_code, 400, response.data)
-        self.assertEqual(response.data, {'detail': 'version cannot be below 0'})
+        self.assertEqual(response.data, {'error': {
+            'code': 'ERROR', 'message': 'version cannot be below 0'}})
         self.assertEqual(response.get('content-type'), 'application/json')
         # update the build to roll a new release
         url = f'/v2/apps/{app_id}/build'

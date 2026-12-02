@@ -1,9 +1,12 @@
 from django.core.exceptions import ValidationError
 from django.http import Http404
 import logging
-from rest_framework.exceptions import APIException, status
+from rest_framework.exceptions import (
+    APIException, NotFound, ValidationError as DRFValidationError, status)
 from rest_framework.response import Response
 from rest_framework.views import set_rollback, exception_handler
+
+from scheduler import KubeException, KubeHTTPException
 
 
 def error_response(code: str, message: str, details=None, status_code: int = 400) -> Response:
@@ -56,6 +59,22 @@ class ServiceUnavailable(APIException):
     default_detail = 'Service temporarily unavailable, try again later.'
 
 
+def _translate_kubernetes_exception(exc):
+    if not isinstance(exc, KubeException):
+        return exc
+    if not isinstance(exc, KubeHTTPException):
+        return ServiceUnavailable(str(exc))
+
+    status_code = exc.response.status_code
+    if status_code == status.HTTP_404_NOT_FOUND:
+        return NotFound(str(exc))
+    if status_code == status.HTTP_409_CONFLICT:
+        return Conflict(str(exc))
+    if status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR:
+        return ServiceUnavailable(str(exc))
+    return exc
+
+
 def custom_exception_handler(exc, context):
     # give more context on the error since DRF masks it as Not Found
     if isinstance(exc, Http404):
@@ -76,8 +95,7 @@ def custom_exception_handler(exc, context):
         return error_response(
             'VALIDATION_ERROR', str(exc),
             status_code=status.HTTP_400_BAD_REQUEST)
-    # Call REST framework's default exception handler after specific 404 handling,
-    # to get the standard error response.
+    exc = _translate_kubernetes_exception(exc)
     response = exception_handler(exc, context)
     # No response means DRF couldn't handle it, output a generic 500 in a JSON format
     if response is None:
@@ -89,4 +107,15 @@ def custom_exception_handler(exc, context):
     # log a few different types of exception instead of using APIException
     if isinstance(exc, (DryccException, ServiceUnavailable, HealthcheckException)):
         logging.exception(str(exc), exc_info=True)
+    if isinstance(exc, DRFValidationError):
+        response.data = error_response(
+            'VALIDATION_ERROR', 'Validation failed', response.data,
+            response.status_code).data
+    else:
+        code = exc.get_codes()
+        if not isinstance(code, str):
+            code = 'ERROR'
+        response.data = error_response(
+            code.upper(), str(response.data['detail']),
+            status_code=response.status_code).data
     return response
