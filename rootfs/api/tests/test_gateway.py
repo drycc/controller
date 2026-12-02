@@ -8,13 +8,16 @@ from django.core.cache import cache
 from jsonschema.exceptions import ValidationError
 
 from api.models.app import App
+from api.exceptions import ServiceUnavailable
 from api.models.base import PTYPE_WEB
 from api.models.build import Build
+from api.models.domain import Domain
 from api.models.gateway import Gateway, Route
 from api.models.release import Release
 from api.utils import validate_json
 from api.tests import TEST_ROOT, DryccTransactionTestCase
 from api.serializers.schemas.rules import SCHEMA as RULES_SCHEMA
+from scheduler import KubeException, KubeHTTPException
 
 User = get_user_model()
 
@@ -154,6 +157,58 @@ class GatewayTest(BaseGatewayTest):
                 Gateway, 'refresh_to_k8s', autospec=True) as refresh:
             self.create_gateway(app_id, 'bing-gateway', 8000, 'HTTP')
         self.assertEqual(refresh.call_count, 1)
+
+    def k8s_upsert_cases(self):
+        app = App.objects.get(id=self.create_app())
+        Domain.objects.create(app=app, domain='upsert.example.com', ptype=PTYPE_WEB)
+        gateway = Gateway(
+            app=app, name='tcp-gateway', ports=[{'port': 8000, 'protocol': 'TCP'}])
+        listener_gateway = Gateway(
+            app=app, name='http-gateway', ports=[{'port': 8000, 'protocol': 'HTTP'}])
+        route = Route(app=app, name='test-route', kind='HTTPRoute')
+        return [
+            ('gateway', gateway, 'gateways', gateway.refresh_to_k8s),
+            ('listener set', listener_gateway, 'listenersets',
+             lambda: listener_gateway._refresh_listener_set('HTTP', 8000)),
+            ('route', route, 'httproute', lambda: route._refresh_to_k8s([], [])),
+            ('HTTPS redirect', route, 'httproute',
+             lambda: route._https_enforced_to_k8s([])),
+        ]
+
+    def test_k8s_upsert_does_not_create_after_get_failure(self):
+        for name, model, resource_name, refresh in self.k8s_upsert_cases():
+            for status_code in (403, 500, None):
+                with self.subTest(resource=name, status_code=status_code):
+                    if status_code is None:
+                        error = KubeException('network failure')
+                    else:
+                        response = mock.Mock(status_code=status_code, reason='failure')
+                        response.json.return_value = {}
+                        error = KubeHTTPException(response, 'get resource')
+                    with mock.patch.object(
+                            type(model), 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+                        resource = getattr(scheduler.return_value, resource_name)
+                        resource.get.side_effect = error
+                        with self.assertRaises(ServiceUnavailable) as raised:
+                            refresh()
+                        self.assertIs(raised.exception.__cause__, error)
+                        resource.create.assert_not_called()
+
+    def test_k8s_upsert_creates_after_not_found(self):
+        for name, model, resource_name, refresh in self.k8s_upsert_cases():
+            with self.subTest(resource=name):
+                response = mock.Mock(status_code=404, reason='Not Found')
+                response.json.return_value = {}
+                error = KubeHTTPException(response, 'get resource')
+                with mock.patch.object(
+                        type(model), 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+                    scheduler.return_value.listenersets.get.return_value.json.return_value = {
+                        'items': []
+                    }
+                    resource = getattr(scheduler.return_value, resource_name)
+                    resource.get.side_effect = error
+                    refresh()
+                    resource.create.assert_called_once()
 
     def test_add_gateway_port(self):
         app_id = self.create_app()

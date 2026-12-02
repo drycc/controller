@@ -5,14 +5,14 @@ from unittest import mock
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 
-from api.exceptions import DryccException
+from api.exceptions import DryccException, ServiceUnavailable
 from api.models.app import App
 from api.models.build import Build
 from api.models.gateway import Route
 from api.models.release import Release
 from api.models.service import Service
 from api.tests import DryccTransactionTestCase
-from scheduler import KubeException
+from scheduler import KubeException, KubeHTTPException
 
 User = get_user_model()
 
@@ -252,6 +252,37 @@ class ServiceTest(DryccTransactionTestCase):
         self.assertEqual(response.data['name'], 'test-service')
         self.assertTrue(Service.objects.filter(app__id=app_id, name='test-service').exists())
         self.assertFalse(Service.objects.filter(app__id=app_id, name='other-service').exists())
+
+    def test_k8s_upsert_does_not_create_after_get_failure(self):
+        app = App.objects.get(id=self.create_app())
+        service = Service(app=app, name='test-service', ptype='web')
+        for status_code in (403, 500, None):
+            with self.subTest(status_code=status_code):
+                if status_code is None:
+                    error = KubeException('network failure')
+                else:
+                    response = mock.Mock(status_code=status_code, reason='failure')
+                    response.json.return_value = {}
+                    error = KubeHTTPException(response, 'get Service')
+                with mock.patch.object(
+                        Service, 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+                    scheduler.return_value.svc.get.side_effect = error
+                    with self.assertRaises(ServiceUnavailable) as raised:
+                        service.refresh_k8s_svc()
+                    self.assertIs(raised.exception.__cause__, error)
+                    scheduler.return_value.svc.create.assert_not_called()
+
+    def test_k8s_upsert_creates_after_not_found(self):
+        app = App.objects.get(id=self.create_app())
+        service = Service(app=app, name='test-service', ptype='web')
+        response = mock.Mock(status_code=404, reason='Not Found')
+        response.json.return_value = {}
+        with mock.patch.object(
+                Service, 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+            scheduler.return_value.svc.get.side_effect = KubeHTTPException(
+                response, 'get Service')
+            service.refresh_k8s_svc()
+            scheduler.return_value.svc.create.assert_called_once()
 
     def test_service_url_name_is_validated(self):
         app_id = self.create_app()

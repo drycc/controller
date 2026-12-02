@@ -6,7 +6,7 @@ from api.tasks import send_app_log
 from api.utils import validate_json, validate_label
 from api.exceptions import ServiceUnavailable
 from scheduler import KubeException
-from .base import AuditedModel, PTYPE_MAX_LENGTH
+from .base import AuditedModel, PTYPE_MAX_LENGTH, handle_k8s_upsert_error
 
 
 User = get_user_model()
@@ -148,7 +148,8 @@ class Service(AuditedModel):
                     "version": data["metadata"]["resourceVersion"],
                     "ptype": self.ptype,
                 })
-            except KubeException:
+            except KubeException as e:
+                handle_k8s_upsert_error(e)
                 self.scheduler.svc.create(self.namespace, self.name, **{
                     "ports": self.ports,
                     "ptype": self.ptype,

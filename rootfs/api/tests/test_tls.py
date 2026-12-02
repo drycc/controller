@@ -1,12 +1,16 @@
+from unittest import mock
+
 import requests_mock
 
 from django.core.cache import cache
 from django.contrib.auth import get_user_model
 
+from api.exceptions import ServiceUnavailable
 from api.models.app import App
 from api.models.base import PTYPE_WEB
 from api.models.tls import TLS
 from api.tests import adapter, DryccTransactionTestCase
+from scheduler import KubeException, KubeHTTPException
 
 User = get_user_model()
 
@@ -31,6 +35,49 @@ class TestTLS(DryccTransactionTestCase):
         response = self.client.post(f'/v2/apps/{app_id}/tls', data)
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data.get('certs_auto_enabled'), enabled, response.data)
+
+    def test_k8s_upsert_does_not_create_after_get_failure(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        tls = app.tls_set.latest()
+        operations = [
+            ('issuer', tls.refresh_issuer_to_k8s),
+            ('secret', tls._refresh_secret_to_k8s),
+        ]
+        for resource_name, refresh in operations:
+            for status_code in (403, 500, None):
+                with self.subTest(resource=resource_name, status_code=status_code):
+                    if status_code is None:
+                        error = KubeException('network failure')
+                    else:
+                        response = mock.Mock(status_code=status_code, reason='failure')
+                        response.json.return_value = {}
+                        error = KubeHTTPException(response, 'get resource')
+                    with mock.patch.object(
+                            TLS, 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+                        resource = getattr(scheduler.return_value, resource_name)
+                        resource.get.side_effect = error
+                        with self.assertRaises(ServiceUnavailable) as raised:
+                            refresh()
+                        self.assertIs(raised.exception.__cause__, error)
+                        resource.create.assert_not_called()
+
+    def test_k8s_upsert_creates_after_not_found(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        tls = app.tls_set.latest()
+        operations = [
+            ('issuer', tls.refresh_issuer_to_k8s),
+            ('secret', tls._refresh_secret_to_k8s),
+        ]
+        for resource_name, refresh in operations:
+            with self.subTest(resource=resource_name):
+                response = mock.Mock(status_code=404, reason='Not Found')
+                response.json.return_value = {}
+                with mock.patch.object(
+                        TLS, 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+                    resource = getattr(scheduler.return_value, resource_name)
+                    resource.get.side_effect = KubeHTTPException(response, 'get resource')
+                    refresh()
+                    resource.create.assert_called_once()
 
     def test_tls_enforced(self, mock_requests):
         """

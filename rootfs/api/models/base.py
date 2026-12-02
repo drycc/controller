@@ -11,6 +11,13 @@ from django.utils.translation import gettext_lazy as _
 
 
 from api.utils import get_httpclient, validate_json, get_scheduler
+from scheduler import KubeHTTPException
+
+
+def handle_k8s_upsert_error(error):
+    if not isinstance(error, KubeHTTPException) or error.response.status_code != 404:
+        raise error
+
 
 token_manager_oauth_schema = {
     "$schema": "http://json-schema.org/schema#",

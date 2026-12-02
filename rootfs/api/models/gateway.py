@@ -9,7 +9,7 @@ from api.utils import validate_json, validate_label
 from api.exceptions import ServiceUnavailable
 from scheduler import KubeException
 
-from .base import AuditedModel, DEFAULT_HTTP_PORT, DEFAULT_HTTPS_PORT
+from .base import AuditedModel, DEFAULT_HTTP_PORT, DEFAULT_HTTPS_PORT, handle_k8s_upsert_error
 
 
 logger = logging.getLogger(__name__)
@@ -118,7 +118,8 @@ class Gateway(AuditedModel):
                     logger.debug("delete k8s resource when listeners are empty")
                     self.scheduler.gateways.delete(
                         self.app.id, self.name, ignore_exception=True)
-            except KubeException:
+            except KubeException as e:
+                handle_k8s_upsert_error(e)
                 if len(kwargs["listeners"]) > 0:
                     if "version" in kwargs:
                         kwargs.pop("version")
@@ -235,7 +236,8 @@ class Gateway(AuditedModel):
                         f'ListenerSet {listener_set_name} conflict during patch, please retry',
                         level=logging.WARN,
                     )
-            except KubeException:
+            except KubeException as e:
+                handle_k8s_upsert_error(e)
                 if "version" in kwargs:
                     kwargs.pop("version")
                 self.scheduler.listenersets.create(self.app.id, listener_set_name, **kwargs)
@@ -449,7 +451,8 @@ class Route(AuditedModel):
                 data = k8s_route.get(self.app.id, self.name).json()
                 manifest.update({"version": data["metadata"]["resourceVersion"]})
                 k8s_route.patch(self.app.id, self.name, **manifest)
-            except KubeException:
+            except KubeException as e:
+                handle_k8s_upsert_error(e)
                 k8s_route.create(self.app.id, self.name, **manifest)
         except KubeException as e:
             raise ServiceUnavailable(
@@ -474,7 +477,8 @@ class Route(AuditedModel):
                 manifest.update({"version": data["metadata"]["resourceVersion"]})
                 self.scheduler.httproute.patch(
                     self.app.id, self._https_redirect_name, **manifest)
-            except KubeException:
+            except KubeException as e:
+                handle_k8s_upsert_error(e)
                 self.scheduler.httproute.create(
                     self.app.id, self._https_redirect_name, **manifest)
         except KubeException as e:

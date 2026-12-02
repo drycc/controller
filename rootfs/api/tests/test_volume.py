@@ -4,10 +4,17 @@ Unit tests for the Drycc api app.
 
 Run the tests with "./manage.py test api"
 """
+from unittest import mock
+
+import requests_mock
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+
+from api.exceptions import ServiceUnavailable
+from api.models.app import App
+from api.models.volume import Volume
 from api.tests import adapter, DryccTransactionTestCase
-import requests_mock
+from scheduler import KubeException, KubeHTTPException
 
 User = get_user_model()
 
@@ -102,6 +109,45 @@ class VolumeTest(DryccTransactionTestCase):
             'size': '500G'
         }
         self.assertEqual(response.data, expected | response.data)
+
+    def test_k8s_upsert_does_not_create_after_get_failure(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        volume = Volume(app=app, name='myvolume', size='500G')
+        operations = [('pv', volume._save_pv), ('pvc', volume._save_pvc)]
+        for resource_name, refresh in operations:
+            for status_code in (403, 500, None):
+                with self.subTest(resource=resource_name, status_code=status_code):
+                    if status_code is None:
+                        error = KubeException('network failure')
+                    else:
+                        response = mock.Mock(status_code=status_code, reason='failure')
+                        response.json.return_value = {}
+                        error = KubeHTTPException(response, 'get resource')
+                    with mock.patch.object(
+                            Volume, 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+                        resource = getattr(scheduler.return_value, resource_name)
+                        resource.get.side_effect = error
+                        with self.settings(DRYCC_VOLUME_TEMPLATE='{"spec": {}}'):
+                            with self.assertRaises(ServiceUnavailable) as raised:
+                                refresh()
+                        self.assertIs(raised.exception.__cause__, error)
+                        resource.create.assert_not_called()
+
+    def test_k8s_upsert_creates_after_not_found(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        volume = Volume(app=app, name='myvolume', size='500G')
+        operations = [('pv', volume._save_pv), ('pvc', volume._save_pvc)]
+        for resource_name, refresh in operations:
+            with self.subTest(resource=resource_name):
+                response = mock.Mock(status_code=404, reason='Not Found')
+                response.json.return_value = {}
+                with mock.patch.object(
+                        Volume, 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+                    resource = getattr(scheduler.return_value, resource_name)
+                    resource.get.side_effect = KubeHTTPException(response, 'get resource')
+                    with self.settings(DRYCC_VOLUME_TEMPLATE='{"spec": {}}'):
+                        refresh()
+                    resource.create.assert_called_once()
 
     def test_volume_expand_archived_app(self, mock_requests):
         response = self.client.post(

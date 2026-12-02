@@ -11,7 +11,7 @@ from api.tasks import send_app_log
 from api.utils import unit_to_bytes, validate_label
 from api.exceptions import DryccException, ServiceUnavailable
 from scheduler import KubeException
-from .base import UuidAuditedModel
+from .base import UuidAuditedModel, handle_k8s_upsert_error
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
@@ -145,20 +145,20 @@ class Volume(UuidAuditedModel):
             return
         kwargs = json.loads(json_str)
         try:
-            self.scheduler.pv.get(self.pv_name)
-            msg = "Volume {} already exists".format(self.pv_name)
-            self.log(msg, logging.INFO)
-            if "csi" in kwargs["spec"]:
-                del kwargs["spec"]["csi"]  # Fix: 422 unprocessable Entity
-            self.scheduler.pv.patch(self.pv_name, **kwargs)
-        except KubeException as e:
-            logger.info(e)
             try:
-                self.scheduler.pv.create(self.pv_name, **kwargs)
+                self.scheduler.pv.get(self.pv_name)
+                msg = "Volume {} already exists".format(self.pv_name)
+                self.log(msg, logging.INFO)
+                if "csi" in kwargs["spec"]:
+                    del kwargs["spec"]["csi"]  # Fix: 422 unprocessable Entity
+                self.scheduler.pv.patch(self.pv_name, **kwargs)
             except KubeException as e:
-                msg = 'There was a problem creating the volume ' \
-                      '{} for {}'.format(self.pv_name, self.app_id)
-                raise ServiceUnavailable(msg) from e
+                handle_k8s_upsert_error(e)
+                self.scheduler.pv.create(self.pv_name, **kwargs)
+        except KubeException as e:
+            msg = 'There was a problem creating the volume ' \
+                  '{} for {}'.format(self.pv_name, self.app_id)
+            raise ServiceUnavailable(msg) from e
 
     def _delete_pv(self):
         try:
@@ -181,18 +181,18 @@ class Volume(UuidAuditedModel):
             raise DryccException('Volume claim template render error, context: {}'.format(kwds))
         kwargs = json.loads(json_str)
         try:
-            self.scheduler.pvc.get(self.app.id, self.name)
-            msg = "Volume claim {} already exists in this namespace".format(self.name)
-            self.log(msg, logging.INFO)
-            self.scheduler.pvc.patch(self.app.id, self.name, **kwargs)
-        except KubeException as e:
-            logger.info(e)
             try:
-                self.scheduler.pvc.create(self.app.id, self.name, **kwargs)
+                self.scheduler.pvc.get(self.app.id, self.name)
+                msg = "Volume claim {} already exists in this namespace".format(self.name)
+                self.log(msg, logging.INFO)
+                self.scheduler.pvc.patch(self.app.id, self.name, **kwargs)
             except KubeException as e:
-                msg = 'There was a problem creating the volume claim ' \
-                      '{} for {}'.format(self.name, self.app_id)
-                raise ServiceUnavailable(msg) from e
+                handle_k8s_upsert_error(e)
+                self.scheduler.pvc.create(self.app.id, self.name, **kwargs)
+        except KubeException as e:
+            msg = 'There was a problem creating the volume claim ' \
+                  '{} for {}'.format(self.name, self.app_id)
+            raise ServiceUnavailable(msg) from e
 
     def _delete_pvc(self):
         try:

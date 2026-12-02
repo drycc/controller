@@ -7,7 +7,7 @@ from api.tasks import send_app_log
 from api.exceptions import AlreadyExists
 from api.exceptions import ServiceUnavailable
 from scheduler import KubeException
-from .base import UuidAuditedModel
+from .base import UuidAuditedModel, handle_k8s_upsert_error
 
 
 User = get_user_model()
@@ -91,7 +91,8 @@ class TLS(UuidAuditedModel):
                     namespace, name, ignore_exception=False).json()["metadata"]["resourceVersion"]
                 data.update({"version": version})
                 self.scheduler.issuer.put(namespace, name, **data)
-            except KubeException:
+            except KubeException as e:
+                handle_k8s_upsert_error(e)
                 self.scheduler.issuer.create(namespace, name, **data)
         except KubeException as e:
             raise ServiceUnavailable('Kubernetes issuer could not be created') from e
@@ -153,7 +154,8 @@ class TLS(UuidAuditedModel):
                     "secret": self.issuer["key_secret"],
                     "version": data["metadata"]["resourceVersion"],
                 })
-            except KubeException:
+            except KubeException as e:
+                handle_k8s_upsert_error(e)
                 self.scheduler.secret.create(self.app.id, secret_name, {
                     "secret": self.issuer["key_secret"],
                 })
