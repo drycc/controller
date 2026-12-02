@@ -343,10 +343,10 @@ class DeploymentsTest(TestCase):
         response = self.scheduler.rs.get(self.namespace, labels=deployment['metadata']['labels'])
         rs = response.json()
         regarding = {
-            'regarding.kind': 'ReplicaSet',
-            'regarding.name': rs['items'][0]['metadata']['name'],
-            'regarding.namespace': self.namespace,
-            'regarding.uid': rs['items'][0]['metadata']['uid'],
+            'kind': 'ReplicaSet',
+            'name': rs['items'][0]['metadata']['name'],
+            'namespace': self.namespace,
+            'uid': rs['items'][0]['metadata']['uid'],
         }
         message = 'Quota exeeded'
         self.scheduler.ev.create(self.namespace,

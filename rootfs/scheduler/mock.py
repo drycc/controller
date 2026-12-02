@@ -12,6 +12,7 @@ import uuid
 from zlib import adler32
 
 from scheduler import KubeHTTPClient
+from scheduler.datautils import jsonpath
 from scheduler.exceptions import KubeHTTPException
 
 from django.conf import settings
@@ -564,6 +565,11 @@ def update_deployment_status(namespaced_url, url, deployment, rs):
     cache.set(url, deployment, None)
 
 
+def _matches_fields(item, fields):
+    return all(
+        jsonpath(item, field) == value for field, value in fields.items())
+
+
 def filter_data(filters, path):
     data = []
     rows = cache.get(path, [])
@@ -604,6 +610,9 @@ def filter_data(filters, path):
             ):
                 add = False
                 continue
+
+        # Do extra filtering based on fieldSelector
+        add = add and _matches_fields(item, filters.get('fields', {}))
 
         if add:
             data.append(item)
@@ -1114,42 +1123,6 @@ class MockSchedulerClient(KubeHTTPClient):
 
         # set version data
         cache.set('version', {'major': '1', 'minor': '3'}, None)
-
-        # Pre-seed data that is assumed to otherwise be there
-        try:
-            self.ns.get('drycc')
-        except KubeHTTPException:
-            self.ns.create('drycc')
-
-        try:
-            self.secret.get('drycc', 'objectstorage-keyfile')
-        except KubeHTTPException:
-            secrets = {
-                'access-key-id': 'i am a key',
-                'access-secret-key': 'i am a secret'
-            }
-            self.secret.create('drycc', 'objectstorage-keyfile', data=secrets)
-
-        try:
-            self.secret.get('drycc', 'controller-creds')
-        except KubeHTTPException:
-            secrets = {
-                'registry-host': '',
-                'registry-username': 'test',
-                'registry-password': 'test',
-            }
-            self.secret.create('drycc', 'controller-creds', data=secrets)
-
-        try:
-            self.ns.get('duplicate')
-        except KubeHTTPException:
-            self.ns.create('duplicate')
-        # node
-        self._setup_node()
-        # daemonset
-        self._setup_daemonset()
-        # statefulset
-        self._setup_statefulset()
 
     def _inject_session_to_resources(self):
         """Inject _session into every Resource instance in resource_mapping."""
