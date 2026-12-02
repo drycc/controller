@@ -351,16 +351,17 @@ class CacheLock(object):
 class DeployLock(CacheLock):
 
     def __init__(self, app_id):
-        # Native sets must not reuse pre-upgrade serialized-list keys during a rolling deploy.
-        self.ptypes_key = f"app:deploy:procfile:types:{app_id}:v2"
+        self.ptypes_key = f"app:deploy:procfile:types:{app_id}"
+        self.native_ptypes_key = f"{self.ptypes_key}:native"
         super(DeployLock, self).__init__(f"app:deploy:lock:{app_id}")
 
     def locked(self, ptypes):
         redis_cache = _get_redis_cache()
         if redis_cache is not None:
-            key = redis_cache.make_key(self.ptypes_key)
+            key = redis_cache.make_key(self.native_ptypes_key)
             client = redis_cache._cache.get_client(key)
-            value = {ptype.decode() for ptype in client.smembers(key)}
+            value = set(cache.get(self.ptypes_key, []))
+            value.update(ptype.decode() for ptype in client.smembers(key))
         else:
             value = cache.get(self.ptypes_key, [])
         locked_ptypes = []
@@ -376,9 +377,13 @@ class DeployLock(CacheLock):
         try:
             redis_cache = _get_redis_cache()
             if redis_cache is not None:
-                key = redis_cache.make_key(self.ptypes_key)
+                key = redis_cache.make_key(self.native_ptypes_key)
                 client = redis_cache._cache.get_client(key, write=True)
-                return bool(client.eval(
+                value = set(cache.get(self.ptypes_key, []))
+                value.update(ptype.decode() for ptype in client.smembers(key))
+                if not force and any(ptype in value for ptype in ptypes):
+                    return False
+                native_acquired = bool(client.eval(
                     "if ARGV[1] == '0' then "
                     "for i = 2, #ARGV do "
                     "if redis.call('sismember', KEYS[1], ARGV[i]) == 1 then "
@@ -387,6 +392,10 @@ class DeployLock(CacheLock):
                     "redis.call('sadd', KEYS[1], ARGV[i]) end "
                     "redis.call('expire', KEYS[1], 3600) return 1",
                     1, key, str(int(force)), *set(ptypes)))
+                if native_acquired:
+                    value.update(ptypes)
+                    cache.set(self.ptypes_key, list(value), timeout=3600)
+                return native_acquired
             value = cache.get(self.ptypes_key, [])
             if not force and len(self.locked(ptypes)) > 0:
                 return False
@@ -404,11 +413,10 @@ class DeployLock(CacheLock):
         try:
             redis_cache = _get_redis_cache()
             if redis_cache is not None:
-                key = redis_cache.make_key(self.ptypes_key)
+                key = redis_cache.make_key(self.native_ptypes_key)
                 client = redis_cache._cache.get_client(key, write=True)
                 if ptypes:
                     client.srem(key, *ptypes)
-                return
             value = cache.get(self.ptypes_key, [])
             if value:
                 for ptype in ptypes:

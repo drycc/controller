@@ -21,6 +21,23 @@ REDIS_CACHES = {
 }
 
 
+def legacy_acquire(key, ptypes):
+    value = cache.get(key, [])
+    if any(ptype in value for ptype in ptypes):
+        return False
+    value.extend(ptypes)
+    cache.set(key, list(set(value)), timeout=3600)
+    return True
+
+
+def legacy_release(key, ptypes):
+    value = cache.get(key, [])
+    for ptype in ptypes:
+        if ptype in value:
+            value.remove(ptype)
+    cache.set(key, value)
+
+
 class TestLock(DryccTestCase):
 
     def test_cache_lock(self):
@@ -90,18 +107,46 @@ class TestRedisLock(DryccTestCase):
 
         self.assertEqual(cache.get(key), new_lock.value)
 
-    def test_legacy_serialized_ptypes_coexist_during_rolling_upgrade(self):
-        app_id = f"test_legacy_ptypes_{uuid.uuid4().hex}"
+    def test_legacy_ptypes_conflict_with_new_acquire(self):
+        app_id = f"test_legacy_conflict_{uuid.uuid4().hex}"
         legacy_key = f"app:deploy:procfile:types:{app_id}"
-        cache.set(legacy_key, ["web", "worker"], timeout=3600)
+        cache.set(legacy_key, ["web"], timeout=3600)
         lock = DeployLock(app_id)
 
-        self.assertEqual(lock.locked(["web", "worker"]), [])
+        self.assertEqual(lock.locked(["web", "worker"]), ["web"])
+        self.assertFalse(lock.acquire(["web"]))
+        self.assertEqual(cache.get(legacy_key), ["web"])
+
+    def test_new_acquire_writes_legacy_key_and_blocks_legacy_acquire(self):
+        app_id = f"test_new_to_legacy_{uuid.uuid4().hex}"
+        legacy_key = f"app:deploy:procfile:types:{app_id}"
+        lock = DeployLock(app_id)
+
+        self.assertTrue(lock.acquire(["web"]))
+        self.assertEqual(cache.get(legacy_key), ["web"])
+        self.assertFalse(legacy_acquire(legacy_key, ["web"]))
+        self.assertTrue(legacy_acquire(legacy_key, ["worker"]))
+        self.assertEqual(set(lock.locked(["web", "worker"])), {"web", "worker"})
+
+    def test_legacy_and_new_releases_preserve_each_others_ptypes(self):
+        app_id = f"test_mixed_release_{uuid.uuid4().hex}"
+        legacy_key = f"app:deploy:procfile:types:{app_id}"
+        cache.set(legacy_key, ["web"], timeout=3600)
+        lock = DeployLock(app_id)
+
         self.assertTrue(lock.acquire(["worker"]))
+        self.assertEqual(set(cache.get(legacy_key)), {"web", "worker"})
+        lock.release(["worker"])
+        self.assertEqual(cache.get(legacy_key), ["web"])
+        self.assertEqual(lock.locked(["web", "worker"]), ["web"])
+
+        self.assertTrue(lock.acquire(["worker"]))
+        legacy_release(legacy_key, ["web"])
+        self.assertEqual(cache.get(legacy_key), ["worker"])
         self.assertEqual(lock.locked(["web", "worker"]), ["worker"])
         lock.release(["worker"])
+        self.assertEqual(cache.get(legacy_key), [])
         self.assertEqual(lock.locked(["web", "worker"]), [])
-        self.assertEqual(cache.get(legacy_key), ["web", "worker"])
 
     def test_concurrent_release_and_acquire_do_not_lose_ptypes(self):
         app_id = f"test_concurrent_updates_{uuid.uuid4().hex}"
@@ -144,8 +189,9 @@ class TestRedisLock(DryccTestCase):
 
         with (patch.object(CacheLock, 'acquire', return_value=True),
               patch.object(CacheLock, 'release'),
-              patch.object(cache, 'get', side_effect=get_and_interleave),
-              patch.object(cache, 'set', side_effect=set_and_notify)):
+              patch('api.utils.cache') as cache_mock):
+            cache_mock.get.side_effect = get_and_interleave
+            cache_mock.set.side_effect = set_and_notify
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
                 release_future = executor.submit(release)
                 acquire_future = executor.submit(acquire)
