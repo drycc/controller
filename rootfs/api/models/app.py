@@ -35,8 +35,7 @@ from django.db.models import F, Func, Value, JSONField
 from django.contrib.auth import get_user_model
 from rest_framework.exceptions import ValidationError
 
-from api.tasks import send_app_log
-from api.utils import get_httpclient, dict_diff, get_next_uid
+from api.utils import get_httpclient, dict_diff, get_next_uid, log_app_message
 from api.exceptions import AlreadyExists, Conflict, DryccException, ServiceUnavailable
 from api.utils import (
     CacheLock,
@@ -104,8 +103,7 @@ class AppBaseMixin:
 
     def log(self, message, level=logging.INFO):
         """Log a message in the context of this application."""
-        send_app_log.delay(self.id, message, level)
-        logger.log(level, "[{}]: {}".format(self.id, message))
+        log_app_message(logger, self.id, message, level)
 
     def lock(self):
         """Acquire distributed lock for this app."""

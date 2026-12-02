@@ -123,6 +123,15 @@ def generate_app_name():
     return "{}-{}".format(random_string(6), random_string(8))
 
 
+def log_app_message(local_logger, app_id, msg, level=logging.INFO):
+    local_logger.log(level, "[{}]: {}".format(app_id, msg))
+    try:
+        from api.tasks import send_app_log
+        send_app_log.delay(app_id, msg, level)
+    except Exception:
+        local_logger.exception("Failed to queue application log for %s", app_id)
+
+
 def send_app_log(app_id, msg, level=logging.INFO):
     if not settings.QUICKWIT_INDEXER_URL:
         return
@@ -144,7 +153,12 @@ def send_app_log(app_id, msg, level=logging.INFO):
     }
     index = f"{settings.QUICKWIT_LOG_INDEX_PREFIX}{app_id}"
     with get_httpclient() as session:
-        session.post(urljoin(settings.QUICKWIT_INDEXER_URL, f"/api/v1/{index}/ingest"), json=data)
+        response = session.post(
+            urljoin(settings.QUICKWIT_INDEXER_URL, f"/api/v1/{index}/ingest"), json=data)
+    if not response.ok:
+        logger.warning(
+            "Quickwit log ingest for application %s returned HTTP %s",
+            app_id, response.status_code)
 
 
 def dict_diff(dict1, dict2):

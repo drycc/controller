@@ -32,7 +32,7 @@ def send_usage(usage: List[Dict[str, str]]):
         signals.request_finished.send(sender=task_id)
 
 
-@shared_task(retry_kwargs={'max_retries': 3})
+@shared_task
 def send_app_log(app_id, msg, level=logging.INFO):
     task_id = uuid.uuid4().hex
     signals.request_started.send(sender=task_id)

@@ -7,8 +7,7 @@ from django.db import models, transaction
 from django.conf import settings
 from django.template import Template, Context
 from django.contrib.auth import get_user_model
-from api.tasks import send_app_log
-from api.utils import unit_to_bytes, validate_label
+from api.utils import unit_to_bytes, validate_label, log_app_message
 from api.exceptions import DryccException, ServiceUnavailable
 from scheduler import KubeException
 from .base import UuidAuditedModel, handle_k8s_upsert_error
@@ -76,8 +75,7 @@ class Volume(UuidAuditedModel):
         as "belonging" to the application instead of the controller and will be handled
         accordingly.
         """
-        send_app_log.delay(self.app.id, message, level)
-        logger.log(level, "[{}]: {}".format(self.app.id, message))
+        log_app_message(logger, self.app.id, message, level)
 
     def to_usage(self, timestamp: float):
         return [{

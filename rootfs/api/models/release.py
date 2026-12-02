@@ -6,12 +6,12 @@ from django.db import models, transaction
 from django.db.models import Q
 from django.contrib.auth import get_user_model
 from django.db.models import F, Func, Value, JSONField
-from api.tasks import run_pipeline, send_app_log
+from api.tasks import run_pipeline
 from api.exceptions import DryccException, AlreadyExists
 from scheduler import KubeHTTPException
 from scheduler.resources.pod import DEFAULT_CONTAINER_PORT
 
-from ..utils import DeployLock, dict_diff
+from ..utils import DeployLock, dict_diff, log_app_message
 
 from .base import UuidAuditedModel, PTYPE_WEB
 from .appsettings import AppSettings
@@ -131,8 +131,7 @@ class Release(UuidAuditedModel):
         as "belonging" to the application instead of the controller and will be handled
         accordingly.
         """
-        send_app_log.delay(self.app.id, message, level)
-        logger.log(level, "[{}]: {}".format(self.app.id, message))
+        log_app_message(logger, self.app.id, message, level)
 
     def new(self, user, config, build, summary=None):
         """

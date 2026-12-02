@@ -2,8 +2,7 @@ import logging
 from functools import partial
 from django.db import models
 from django.contrib.auth import get_user_model
-from api.tasks import send_app_log
-from api.utils import validate_json, validate_label
+from api.utils import validate_json, validate_label, log_app_message
 from api.exceptions import ServiceUnavailable
 from scheduler import KubeException
 from .base import AuditedModel, PTYPE_MAX_LENGTH, handle_k8s_upsert_error
@@ -135,8 +134,7 @@ class Service(AuditedModel):
         as "belonging" to the application instead of the controller and will be handled
         accordingly.
         """
-        send_app_log.delay(self.app.id, message, level)
-        logger.log(level, "[{}]: {}".format(self.app.id, message))
+        log_app_message(logger, self.app.id, message, level)
 
     def refresh_k8s_svc(self):
         self.log('creating service: {}'.format(self.name), level=logging.DEBUG)

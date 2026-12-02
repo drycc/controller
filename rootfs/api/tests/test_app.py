@@ -16,6 +16,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test.utils import override_settings
+from kombu.exceptions import OperationalError
 
 from api.models.app import App
 from api.models.base import PTYPE_WEB
@@ -209,6 +210,26 @@ class AppTest(DryccTestCase):
             # assert logging with a different log level
             exp_msg = f"[{app_id}]: goodbye world"
             mock_logger.log.assert_any_call(logging.WARNING, exp_msg)
+
+    def test_log_broker_failure_preserves_local_logging(self, mock_requests):
+        app_id = self.create_app()
+        app = App.objects.get(id=app_id)
+        previous_disable = logging.root.manager.disable
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, previous_disable)
+
+        with mock.patch(
+                'api.tasks.send_app_log.delay',
+                side_effect=OperationalError('broker unavailable')), \
+                self.assertLogs('api.models.app', level='WARNING') as logs:
+            try:
+                app.log('still logged locally', logging.WARNING)
+            except OperationalError as error:
+                self.fail(f'log shipping escaped into the business path: {error}')
+
+        messages = [record.getMessage() for record in logs.records]
+        self.assertIn(f'[{app_id}]: still logged locally', messages)
+        self.assertTrue(any('Failed to queue application log' in message for message in messages))
 
     def test_app_errors(self, mock_requests):
         response = self.client.post('/v2/apps', {'id': 'camelCase'})

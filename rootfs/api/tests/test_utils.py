@@ -1,6 +1,8 @@
+import logging
 import threading
 import unittest
 from unittest import mock
+from django.test import override_settings
 from api import utils
 
 
@@ -95,6 +97,25 @@ class TestUtils(unittest.TestCase):
 
         c = utils.dict_merge(a, b)
         self.assertEqual(c, b)
+
+    @override_settings(QUICKWIT_INDEXER_URL='http://quickwit')
+    @mock.patch.object(utils, 'get_httpclient')
+    def test_send_app_log_logs_failed_ingest(self, get_httpclient):
+        session = get_httpclient.return_value.__enter__.return_value
+        response = session.post.return_value
+        response.ok = False
+        previous_disable = logging.root.manager.disable
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, previous_disable)
+
+        for status_code in (400, 500):
+            with self.subTest(status_code=status_code):
+                response.status_code = status_code
+                with self.assertLogs(utils.logger, level='WARNING') as logs:
+                    utils.send_app_log('myapp', 'message')
+
+                self.assertIn(str(status_code), logs.output[0])
+                self.assertIn('myapp', logs.output[0])
 
     def test_apply_tasks_waits_for_tasks_and_callbacks(self):
         finish_slow = threading.Event()

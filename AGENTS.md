@@ -93,6 +93,10 @@ controller/
 - `scheduler` property — Returns `get_scheduler(metadata={...})` with labels/annotations. Use this for all K8s operations.
 - Helper methods prefixed with `_` (private).
 - Business logic methods as instance methods on the model (NO separate Service classes).
+- App-scoped model `log()` methods delegate to `api.utils.log_app_message` with their module
+  logger. It writes the local log before best-effort Celery dispatch; queueing failures are
+  logged and never escape into business operations. Quickwit non-success responses are logged
+  as warnings, and `send_app_log` deliberately has no automatic retry.
 
 ### Validation Functions
 
