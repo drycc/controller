@@ -23,6 +23,7 @@ controller/
       utils.py              # HTTP, logging, scheduler factory, and task helpers
       validators.py         # Reusable model/serializer validators
       locks.py              # Cache-backed application and deployment locks
+      usage.py              # Canonical Usage events and transactional outbox delivery
       tasks.py              # Celery tasks
     scheduler/              # Kubernetes API client
       __init__.py           # KubeHTTPClient (base HTTP layer)

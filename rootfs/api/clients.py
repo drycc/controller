@@ -1,4 +1,14 @@
-"""Clients for the external Passport and Manager services."""
+"""HTTP clients for the external Passport and Manager services.
+
+PassportAPI manages OAuth2 client-credentials tokens and sends user messages.
+ManagerAPI uses Passport authentication for usage delivery and cached user or
+workspace status checks. Authentication, permissions, signals, tasks, and the
+Usage outbox call these clients instead of constructing service requests.
+
+Client secrets and bearer tokens must never be logged or exposed in API
+responses, model or task payloads, or application error messages. Callers must
+preserve ManagerAPI's existing timeout, cache, and fail-open status semantics.
+"""
 
 import logging
 import requests
