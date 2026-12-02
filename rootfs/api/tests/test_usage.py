@@ -1,16 +1,82 @@
+import importlib
 import math
 import uuid
 from datetime import datetime, timezone
 from unittest import mock
 
 from django.core.management import call_command
-from django.test import SimpleTestCase, override_settings
+from django.db import IntegrityError, transaction
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from api.models.app import App
 from api.models.config import Config
 from api.models.gateway import Gateway
+from api.models.usage import UsageOutbox
 from api.models.volume import Volume
 from api.usage import build_usage_event
+
+
+class UsageOutboxModelTest(TestCase):
+
+    def create_outbox(self, identifier='a' * 64):
+        return UsageOutbox.objects.create(
+            identifier=identifier,
+            payload={'identifier': identifier, 'usage': 1},
+            available_at=datetime.fromtimestamp(1700000000, tz=timezone.utc),
+        )
+
+    def test_fields_and_defaults(self):
+        outbox = UsageOutbox(
+            identifier='a' * 64,
+            payload={'identifier': 'a' * 64, 'usage': 1},
+            available_at=datetime.fromtimestamp(1700000000, tz=timezone.utc),
+        )
+
+        self.assertEqual(outbox.status, 'pending')
+        self.assertEqual(outbox.attempts, 0)
+        self.assertIsNone(outbox.delivered_at)
+        self.assertEqual(outbox.last_error, '')
+        self.assertEqual(UsageOutbox._meta.get_field('identifier').max_length, 64)
+        self.assertTrue(UsageOutbox._meta.get_field('identifier').unique)
+        self.assertEqual(UsageOutbox._meta.get_field('payload').get_internal_type(), 'JSONField')
+        self.assertEqual(
+            UsageOutbox._meta.get_field('attempts').get_internal_type(),
+            'PositiveIntegerField')
+        self.assertTrue(UsageOutbox._meta.get_field('available_at').db_index)
+        self.assertTrue(UsageOutbox._meta.get_field('delivered_at').null)
+        self.assertTrue(UsageOutbox._meta.get_field('delivered_at').db_index)
+        self.assertTrue(UsageOutbox._meta.get_field('last_error').blank)
+        self.assertEqual(
+            UsageOutbox._meta.get_field('last_error').get_internal_type(), 'TextField')
+        self.assertEqual(
+            {choice[0] for choice in UsageOutbox._meta.get_field('status').choices},
+            {'pending', 'delivered', 'failed'})
+
+    def test_identifier_is_unique(self):
+        self.create_outbox()
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                self.create_outbox()
+
+    def test_status_and_available_at_are_indexed_together(self):
+        indexes = [tuple(index.fields) for index in UsageOutbox._meta.indexes]
+
+        self.assertIn(('status', 'available_at'), indexes)
+
+    def test_migration_matches_model_fields_and_indexes(self):
+        migration = importlib.import_module('api.migrations.0036_usageoutbox')
+        operation = migration.Migration.operations[0]
+
+        self.assertEqual(migration.Migration.dependencies, [('api', '0035_app_archived')])
+        for name, migration_field in operation.fields:
+            with self.subTest(field=name):
+                model_field = UsageOutbox._meta.get_field(name)
+                self.assertEqual(
+                    migration_field.deconstruct()[1:], model_field.deconstruct()[1:])
+        self.assertEqual(
+            [index.deconstruct() for index in operation.options['indexes']],
+            [index.deconstruct() for index in UsageOutbox._meta.indexes])
 
 
 class UsageEventTest(SimpleTestCase):
