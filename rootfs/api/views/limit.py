@@ -31,7 +31,9 @@ class LimitPlanViewSet(ReadOnlyModelViewSet):
     serializer_class = serializers.LimitPlanSerializer
 
     def get_object(self):
-        return get_object_or_404(self.model, id=self.kwargs["id"])
+        plan = get_object_or_404(self.get_queryset(), id=self.kwargs["id"])
+        self.check_object_permissions(self.request, plan)
+        return plan
 
     def get_queryset(self, **kwargs):
         q = Q(disabled=False)

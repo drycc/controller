@@ -4,6 +4,7 @@ import requests_mock
 from django.core.cache import cache
 from django.contrib.auth import get_user_model
 
+from api import models
 from api.tests import adapter, DryccTransactionTestCase
 
 User = get_user_model()
@@ -104,3 +105,10 @@ class TestLimit(DryccTransactionTestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["id"], "std1.large.c1m1")
+
+    def test_get_disabled_limits_plan(self, mock_requests):
+        models.limit.LimitPlan.objects.filter(id='std1.large.c1m1').update(disabled=True)
+        response = self.client.get(
+            '/v2/limits/plans/std1.large.c1m1/',
+        )
+        self.assertEqual(response.status_code, 404)
