@@ -1,21 +1,20 @@
 # -*- coding: utf-8 -*-
 
-"""
-Data models for the Drycc API.
-"""
-import time
+"""Model signal handlers for lifecycle logging, hooks, and Usage enrollment."""
 import hashlib
-
 import hmac
 import logging
+import time
 import urllib.parse
+import uuid
+
 import requests
 from django.conf import settings
 from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 from django.contrib.auth import get_user_model
 from api.utils import get_httpclient
-from api.tasks import send_usage
+from api.usage import enqueue_usage
 from api.models.app import App
 from api.models.service import Service
 from api.models.gateway import Gateway
@@ -143,10 +142,8 @@ def app_changed_handle(sender, instance: App, created=False, update_fields=None,
     from api.clients import ManagerAPI
     if ManagerAPI().enabled and (
             update_fields is not None and "structure" in update_fields):
-        timestamp = time.time()
-        send_usage.apply_async(
-            args=[instance.to_usage(timestamp), ],
-        )
+        enqueue_usage(instance.to_usage(
+            time.time(), event_key=uuid.uuid4().hex))
 
 
 @receiver(post_save, sender=TLS)
@@ -242,10 +239,8 @@ def config_changed_handle(sender, instance: Config, created=False, update_fields
     from api.clients import ManagerAPI
     if ManagerAPI().enabled and (
             created or (update_fields is not None and "limits" in update_fields)):
-        timestamp = time.time()
-        send_usage.apply_async(
-            args=[instance.app.to_usage(timestamp), ],
-        )
+        enqueue_usage(instance.app.to_usage(
+            time.time(), event_key=uuid.uuid4().hex))
 
 
 @receiver(post_save, sender=Volume)
@@ -253,7 +248,5 @@ def volume_changed_handle(sender, instance: Volume, created=False, update_fields
     # measure volumes to workflow manager
     from api.clients import ManagerAPI
     if ManagerAPI().enabled and created:
-        timestamp = time.time()
-        send_usage.apply_async(
-            args=[instance.to_usage(timestamp), ],
-        )
+        enqueue_usage(instance.to_usage(
+            time.time(), event_key=uuid.uuid4().hex))

@@ -1,6 +1,10 @@
-# Create your tasks here
+"""Celery entry points for controller work.
+
+Task payloads contain only JSON-compatible identifiers and scalars. Usage tasks
+are trigger-only: PostgreSQL remains the source of truth and lease recovery
+handles unexpected worker failures without a bounded Celery retry policy.
+"""
 import logging
-from typing import List, Dict
 import requests
 from django.contrib.auth import get_user_model
 from celery import shared_task
@@ -11,15 +15,12 @@ User = get_user_model()
 logger = logging.getLogger(__name__)
 
 
-@shared_task(
-    autoretry_for=(Exception, ),
-    retry_backoff=8,
-    retry_jitter=True,
-    retry_backoff_max=3600,
-    retry_kwargs={'max_retries': 32}
-)
-def send_usage(usage: List[Dict[str, str]]):
-    clients.ManagerAPI().send_usage(usage)
+@shared_task
+def send_usage():
+    """Trigger one durable Usage outbox delivery batch."""
+    from api.usage import deliver_pending_usage
+
+    deliver_pending_usage()
 
 
 @shared_task

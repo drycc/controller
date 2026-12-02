@@ -1,40 +1,47 @@
-import uuid
 import logging
 import random
+import uuid
 from datetime import timedelta
-from django.utils import timezone
+
+from django.conf import settings
 from django.core.management.base import BaseCommand
+from django.utils import timezone
+
 from api.models.app import App
-from api.tasks import send_usage
-from api.clients import ManagerAPI
+from api.usage import enqueue_usage
 
 logger = logging.getLogger(__name__)
 
 
 class Command(BaseCommand):
-    """Management command for push data to manager"""
+    """Enroll hourly App limits Usage in the durable outbox."""
 
     def handle(self, *args, **options):
-        if ManagerAPI().enabled:
-            now = timezone.now()
-            start_time, timestamp, task_id = now, int(now.timestamp()), uuid.uuid4().hex
-            timestamp -= timestamp % 3600
-            logger.info(f"pushing {task_id} resources to workflow_manager when {now}")
-            app_list = []
-            for app in App.objects.all():
-                app_list.extend(app.to_usage(timestamp))
-                if len(app_list) % 1000 == 0:
-                    logger.info(f"bulk sent: {len(app_list)}")
-                    send_usage.apply_async(
-                        args=(app_list,),
-                        eta=start_time + timedelta(seconds=random.randint(1, 3600))
+        manager_url = settings.WORKFLOW_MANAGER_URL
+        if not manager_url or not manager_url.strip():
+            return
+
+        now = timezone.now()
+        start_time, timestamp, task_id = now, int(now.timestamp()), uuid.uuid4().hex
+        timestamp -= timestamp % 3600
+        logger.info(f"pushing {task_id} resources to workflow_manager when {now}")
+        batch = []
+        for app in App.objects.all():
+            for event in app.to_usage(timestamp):
+                batch.append(event)
+                if len(batch) >= 1000:
+                    logger.info(f"bulk enrolled: {len(batch)}")
+                    enqueue_usage(
+                        batch,
+                        available_at=start_time + timedelta(
+                            seconds=random.randint(1, 3600)),
                     )
-                    app_list = []
-            if len(app_list) > 0:
-                logger.info(f"bulk sent: {len(app_list)}")
-                send_usage.apply_async(
-                    args=(app_list,),
-                    eta=start_time + timedelta(seconds=random.randint(1, 3600))
-                )
-            logger.info(f"pushed {task_id} resources to workflow_manager when {timezone.now()}")
-            self.stdout.write("done")
+                    batch = []
+        if batch:
+            logger.info(f"bulk enrolled: {len(batch)}")
+            enqueue_usage(
+                batch,
+                available_at=start_time + timedelta(seconds=random.randint(1, 3600)),
+            )
+        logger.info(f"pushed {task_id} resources to workflow_manager when {timezone.now()}")
+        self.stdout.write("done")

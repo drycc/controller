@@ -1,12 +1,13 @@
-"""Canonical Usage event construction for model producers and metric commands.
+"""Canonical Usage events, transactional outbox enrollment, and delivery.
 
 The pure factory is the shared call surface for App, Volume, Gateway, network,
 and metric producers. Every result has exactly the nine Usage wire fields and a
-stable SHA-256 identifier over canonical identity material.
+stable SHA-256 identifier over canonical identity material. Producers enroll
+those events in PostgreSQL before a commit hook triggers Celery delivery.
 
 The measured ``usage`` is deliberately excluded from the identifier. Outbox
-enrollment must therefore reject reuse of an identifier with a different
-measurement as a conflict, rather than overwriting the original event.
+enrollment therefore rejects reuse of an identifier with a different canonical
+payload rather than overwriting the original event.
 """
 
 import hashlib
@@ -15,15 +16,18 @@ import logging
 import math
 import random
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import requests
+from django.conf import settings
 from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 
 from api.clients import ManagerAPI
+from api.exceptions import DryccException
 from api.models.usage import UsageOutbox
+from api.tasks import send_usage
 
 
 logger = logging.getLogger(__name__)
@@ -115,6 +119,87 @@ def build_usage_event(
         material, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
     event['identifier'] = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
     return event
+
+
+def _canonical_usage_payload(payload):
+    return json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
+
+
+def _validate_enrollment_event(event):
+    fields = {
+        'app_id', 'workspace', 'name', 'type', 'unit', 'usage', 'kwargs',
+        'timestamp', 'identifier',
+    }
+    if not isinstance(event, dict) or set(event) != fields:
+        raise ValueError(f'Usage event must contain exactly: {", ".join(sorted(fields))}')
+    payload = build_usage_event(**{
+        key: value for key, value in event.items() if key != 'identifier'
+    })
+    if event['identifier'] != payload['identifier']:
+        raise ValueError('Usage event identifier does not match its canonical identity')
+    return payload
+
+
+def _assert_matching_payload(row, payload):
+    if _canonical_usage_payload(row.payload) != _canonical_usage_payload(payload):
+        raise DryccException(
+            f'Usage identifier {row.identifier} already exists with a different payload')
+
+
+def enqueue_usage(
+    events: list[dict], *, available_at: datetime | None = None,
+) -> list[UsageOutbox]:
+    """Persist one canonical batch and trigger delivery only after commit."""
+    manager_url = settings.WORKFLOW_MANAGER_URL
+    if not manager_url or not manager_url.strip():
+        return []
+    if not events:
+        return []
+    if len(events) > 1000:
+        raise DryccException('Usage batches cannot contain more than 1000 events')
+
+    payloads = [_validate_enrollment_event(event) for event in events]
+    unique_payloads = {}
+    for payload in payloads:
+        existing = unique_payloads.get(payload['identifier'])
+        if existing is not None:
+            if _canonical_usage_payload(existing) != _canonical_usage_payload(payload):
+                raise DryccException(
+                    f"Usage identifier {payload['identifier']} has conflicting payloads")
+            continue
+        unique_payloads[payload['identifier']] = payload
+
+    with transaction.atomic():
+        rows = {
+            row.identifier: row
+            for row in UsageOutbox.objects.select_for_update().filter(
+                identifier__in=unique_payloads)
+        }
+        for identifier, row in rows.items():
+            _assert_matching_payload(row, unique_payloads[identifier])
+
+        new_payloads = [
+            payload for identifier, payload in unique_payloads.items()
+            if identifier not in rows
+        ]
+        if new_payloads:
+            due_at = available_at if available_at is not None else timezone.now()
+            UsageOutbox.objects.bulk_create(
+                [UsageOutbox(identifier=payload['identifier'], payload=payload,
+                             available_at=due_at) for payload in new_payloads],
+                ignore_conflicts=True,
+            )
+            rows = {
+                row.identifier: row
+                for row in UsageOutbox.objects.select_for_update().filter(
+                    identifier__in=unique_payloads)
+            }
+            for identifier, row in rows.items():
+                _assert_matching_payload(row, unique_payloads[identifier])
+
+    if new_payloads:
+        transaction.on_commit(lambda: send_usage.delay())
+    return [rows[payload['identifier']] for payload in payloads]
 
 
 def _claim_pending_usage(limit):

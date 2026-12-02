@@ -11,12 +11,14 @@ from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone as django_timezone
 
+from api import signals
+from api.exceptions import DryccException
 from api.models.app import App
 from api.models.config import Config
 from api.models.gateway import Gateway
 from api.models.usage import UsageOutbox
 from api.models.volume import Volume
-from api.usage import build_usage_event, deliver_pending_usage
+from api.usage import build_usage_event, deliver_pending_usage, enqueue_usage
 
 
 class UsageOutboxModelTest(TestCase):
@@ -227,6 +229,147 @@ class UsageEventTest(SimpleTestCase):
         }), 5)
 
 
+@override_settings(WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
+class UsageEnrollmentTest(TestCase):
+
+    def event(self, number=1, **overrides):
+        data = {
+            'app_id': '12345678-1234-5678-1234-567812345678',
+            'workspace': '87654321-4321-8765-4321-876543218765',
+            'name': 'standard-web',
+            'type': 'limits',
+            'unit': 'number',
+            'usage': number,
+            'kwargs': {'ptype': f'web-{number}'},
+            'timestamp': 1700000000 + number,
+        }
+        data.update(overrides)
+        return build_usage_event(**data)
+
+    def test_persists_before_scheduling_and_executes_delivery_only_after_commit(self):
+        event = self.event()
+        available_at = django_timezone.now() + timedelta(minutes=5)
+
+        with mock.patch('api.tasks.send_usage.delay') as delay:
+            with self.captureOnCommitCallbacks(execute=True) as callbacks:
+                with transaction.atomic():
+                    rows = enqueue_usage([event], available_at=available_at)
+                    self.assertEqual(UsageOutbox.objects.count(), 1)
+                    delay.assert_not_called()
+
+        self.assertEqual(len(callbacks), 1)
+        delay.assert_called_once_with()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].identifier, event['identifier'])
+        self.assertEqual(rows[0].payload, event)
+        self.assertEqual(rows[0].available_at, available_at)
+
+    def test_business_rollback_discards_rows_and_commit_callbacks(self):
+        with mock.patch('api.tasks.send_usage.delay') as delay:
+            with self.captureOnCommitCallbacks(execute=True) as callbacks:
+                with self.assertRaisesRegex(RuntimeError, 'roll back business change'):
+                    with transaction.atomic():
+                        enqueue_usage([self.event()])
+                        raise RuntimeError('roll back business change')
+
+        self.assertEqual(UsageOutbox.objects.count(), 0)
+        self.assertEqual(callbacks, [])
+        delay.assert_not_called()
+
+    def test_identical_duplicate_returns_existing_row_without_rescheduling_or_backoff_reset(self):
+        event = self.event()
+        with mock.patch('api.tasks.send_usage.delay') as delay:
+            with self.captureOnCommitCallbacks(execute=True):
+                original = enqueue_usage([event])[0]
+            original.available_at = django_timezone.now() + timedelta(minutes=30)
+            original.attempts = 4
+            original.last_error = 'temporary failure'
+            original.save()
+            delay.reset_mock()
+
+            with self.captureOnCommitCallbacks(execute=True) as callbacks:
+                duplicate = enqueue_usage(
+                    [dict(reversed(list(event.items())))],
+                    available_at=django_timezone.now() + timedelta(hours=2),
+                )
+
+        self.assertEqual([row.pk for row in duplicate], [original.pk])
+        self.assertEqual(UsageOutbox.objects.count(), 1)
+        original.refresh_from_db()
+        self.assertEqual(original.attempts, 4)
+        self.assertEqual(original.last_error, 'temporary failure')
+        self.assertGreater(original.available_at, django_timezone.now() + timedelta(minutes=20))
+        self.assertEqual(callbacks, [])
+        delay.assert_not_called()
+
+    def test_changed_usage_conflicts_and_rolls_back_the_whole_batch(self):
+        original_event = self.event(1)
+        original = UsageOutbox.objects.create(
+            identifier=original_event['identifier'], payload=original_event,
+            available_at=django_timezone.now())
+        changed = dict(original_event, usage=999)
+        new_event = self.event(2)
+
+        with mock.patch('api.tasks.send_usage.delay') as delay:
+            with self.captureOnCommitCallbacks(execute=True) as callbacks:
+                with self.assertRaisesRegex(DryccException, original.identifier):
+                    enqueue_usage([new_event, changed])
+
+        self.assertEqual(UsageOutbox.objects.count(), 1)
+        original.refresh_from_db()
+        self.assertEqual(original.payload, original_event)
+        self.assertFalse(
+            UsageOutbox.objects.filter(identifier=new_event['identifier']).exists())
+        self.assertEqual(callbacks, [])
+        delay.assert_not_called()
+
+    def test_canonical_json_distinguishes_integer_and_float_measurements(self):
+        original_event = self.event(1, usage=1)
+        UsageOutbox.objects.create(
+            identifier=original_event['identifier'], payload=original_event,
+            available_at=django_timezone.now())
+        changed = dict(original_event, usage=1.0)
+        self.assertEqual(original_event, changed)
+
+        with self.assertRaises(DryccException):
+            enqueue_usage([changed])
+
+        self.assertEqual(UsageOutbox.objects.get().payload['usage'], 1)
+        self.assertIsInstance(UsageOutbox.objects.get().payload['usage'], int)
+
+    def test_validates_the_entire_batch_before_writing(self):
+        valid = self.event(1)
+        invalid = self.event(2)
+        invalid['usage'] = -1
+
+        with mock.patch('api.tasks.send_usage.delay') as delay:
+            with self.assertRaises(ValueError):
+                enqueue_usage([valid, invalid])
+
+        self.assertEqual(UsageOutbox.objects.count(), 0)
+        delay.assert_not_called()
+
+    def test_rejects_empty_and_oversized_batches_without_side_effects(self):
+        with mock.patch('api.tasks.send_usage.delay') as delay:
+            with self.assertNumQueries(0):
+                self.assertEqual(enqueue_usage([]), [])
+            with self.assertRaises(DryccException):
+                enqueue_usage([self.event()] * 1001)
+
+        self.assertEqual(UsageOutbox.objects.count(), 0)
+        delay.assert_not_called()
+
+    def test_missing_or_blank_manager_url_has_no_side_effects(self):
+        for manager_url in (None, '', '   '):
+            with self.subTest(manager_url=manager_url):
+                with override_settings(WORKFLOW_MANAGER_URL=manager_url):
+                    with mock.patch('api.tasks.send_usage.delay') as delay:
+                        with self.assertNumQueries(0):
+                            self.assertEqual(enqueue_usage([{'invalid': 'event'}]), [])
+                    delay.assert_not_called()
+        self.assertEqual(UsageOutbox.objects.count(), 0)
+
+
 @override_settings(DRYCC_APP_GATEWAY_CLASS='drycc-gateway')
 class UsageProducerTest(SimpleTestCase):
 
@@ -340,44 +483,312 @@ class UsageProducerTest(SimpleTestCase):
         self.assertNotEqual(event['identifier'], keyed['identifier'])
         self.assertEqual(keyed['timestamp'], 1700001234)
 
-    def test_app_periodic_command_uses_current_hour_boundary(self):
+    @override_settings(WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
+    def test_app_periodic_command_enqueues_current_hour_events_with_delayed_availability(self):
         module = 'api.management.commands.upload_app_usage'
         now = datetime.fromtimestamp(self.timestamp, tz=timezone.utc)
         with mock.patch.object(App, 'config_set') as config_set, \
                 mock.patch.object(App.objects, 'all', return_value=[self.app]), \
-                mock.patch(f'{module}.ManagerAPI') as manager, \
                 mock.patch(f'{module}.timezone.now', return_value=now), \
-                mock.patch(f'{module}.send_usage.apply_async') as send:
+                mock.patch(f'{module}.random.randint', return_value=120), \
+                mock.patch(f'{module}.enqueue_usage') as enqueue:
             config_set.latest.return_value = Config(limits={
                 'web': 'standard-web', 'worker': 'standard-worker',
             })
-            manager.return_value.enabled = True
             call_command('upload_app_usage')
 
-        events = send.call_args.kwargs['args'][0]
+        enqueue.assert_called_once()
+        events = enqueue.call_args.args[0]
+        self.assertEqual(enqueue.call_args.kwargs, {
+            'available_at': now + timedelta(seconds=120),
+        })
         self.assertEqual([event['timestamp'] for event in events], [self.hour, self.hour])
         self.assertEqual([event['identifier'] for event in events], [
             'cd73a51e9ba5c7c4410b9861a78fb3ffc85f550380b08bc1154d6995d2f6ebfd',
             '9218cf57dc18179887ac32c5a9b85621effde0938e85afc35d18bc66c12b612f',
         ])
 
-    def test_gateway_periodic_command_uses_current_hour_boundary(self):
+    @override_settings(WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
+    def test_gateway_periodic_command_enqueues_current_hour_events(self):
         module = 'api.management.commands.upload_gateway_usage'
         gateway = Gateway(app=self.app, name='public')
         now = datetime.fromtimestamp(self.timestamp, tz=timezone.utc)
         with mock.patch.object(Gateway.objects, 'all', return_value=[gateway]), \
-                mock.patch(f'{module}.ManagerAPI') as manager, \
                 mock.patch(f'{module}.timezone.now', return_value=now), \
-                mock.patch(f'{module}.send_usage.apply_async') as send:
-            manager.return_value.enabled = True
+                mock.patch(f'{module}.random.randint', return_value=120), \
+                mock.patch(f'{module}.enqueue_usage') as enqueue:
             call_command('upload_gateway_usage')
 
-        event = send.call_args.kwargs['args'][0][0]
+        enqueue.assert_called_once()
+        event = enqueue.call_args.args[0][0]
+        self.assertEqual(enqueue.call_args.kwargs, {
+            'available_at': now + timedelta(seconds=120),
+        })
         self.assertEqual(event['timestamp'], self.hour)
         self.assertEqual(
             event['identifier'],
             'b05b6be5748030076ebb6cc4971999ba13bc6c1c15bd3e93332cfe154ac48eff',
         )
+
+    @override_settings(WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
+    def test_periodic_commands_split_batches_at_one_thousand_events(self):
+        now = datetime.fromtimestamp(self.timestamp, tz=timezone.utc)
+        event = {'identifier': 'a' * 64}
+        cases = (
+            ('upload_app_usage', App.objects),
+            ('upload_gateway_usage', Gateway.objects),
+        )
+        for command, manager in cases:
+            with self.subTest(command=command):
+                module = f'api.management.commands.{command}'
+                producer = mock.Mock()
+                producer.to_usage.return_value = [event] * 1001
+                with mock.patch.object(manager, 'all', return_value=[producer]), \
+                        mock.patch(f'{module}.timezone.now', return_value=now), \
+                        mock.patch(f'{module}.random.randint', side_effect=[1, 2]), \
+                        mock.patch(f'{module}.enqueue_usage') as enqueue:
+                    call_command(command)
+
+                self.assertEqual([len(call.args[0]) for call in enqueue.call_args_list], [1000, 1])
+                self.assertEqual(
+                    [call.kwargs['available_at'] for call in enqueue.call_args_list],
+                    [now + timedelta(seconds=1), now + timedelta(seconds=2)])
+
+
+class UsageSignalTest(SimpleTestCase):
+
+    def setUp(self):
+        self.event = {'identifier': 'a' * 64, 'usage': 1}
+        self.app = mock.Mock()
+        self.app.to_usage.return_value = [self.event]
+        self.config = mock.Mock()
+        self.config.app = self.app
+        self.volume = mock.Mock()
+        self.volume.to_usage.return_value = [self.event]
+
+    def test_enabled_signals_enqueue_fresh_real_time_events(self):
+        event_key = uuid.UUID(int=1)
+        cases = (
+            ('app structure', signals.app_changed_handle, self.app, self.app.to_usage, {
+                'created': False, 'update_fields': {'structure'},
+            }),
+            ('config created', signals.config_changed_handle, self.config, self.app.to_usage, {
+                'created': True, 'update_fields': None,
+            }),
+            ('config limits', signals.config_changed_handle, self.config, self.app.to_usage, {
+                'created': False, 'update_fields': {'limits'},
+            }),
+            ('volume created', signals.volume_changed_handle, self.volume, self.volume.to_usage, {
+                'created': True, 'update_fields': None,
+            }),
+        )
+        for name, handler, instance, producer, signal_kwargs in cases:
+            with self.subTest(signal=name):
+                producer.reset_mock()
+                with mock.patch('api.clients.ManagerAPI') as manager, \
+                        mock.patch('api.signals.enqueue_usage') as enqueue, \
+                        mock.patch('api.signals.time.time', return_value=1700000000.75), \
+                        mock.patch('api.signals.uuid.uuid4', return_value=event_key):
+                    manager.return_value.enabled = True
+                    handler(sender=type(instance), instance=instance, **signal_kwargs)
+
+                producer.assert_called_once_with(1700000000.75, event_key=event_key.hex)
+                enqueue.assert_called_once_with([self.event])
+
+    def test_signals_ignore_non_usage_changes(self):
+        cases = (
+            ('app created', signals.app_changed_handle, self.app, self.app.to_usage, {
+                'created': True, 'update_fields': None,
+            }),
+            ('app full update', signals.app_changed_handle, self.app, self.app.to_usage, {
+                'created': False, 'update_fields': None,
+            }),
+            ('app other field', signals.app_changed_handle, self.app, self.app.to_usage, {
+                'created': False, 'update_fields': {'name'},
+            }),
+            ('config full update', signals.config_changed_handle, self.config, self.app.to_usage, {
+                'created': False, 'update_fields': None,
+            }),
+            ('config other field', signals.config_changed_handle, self.config, self.app.to_usage, {
+                'created': False, 'update_fields': {'values'},
+            }),
+            ('volume update', signals.volume_changed_handle, self.volume, self.volume.to_usage, {
+                'created': False, 'update_fields': {'size'},
+            }),
+        )
+        for name, handler, instance, producer, signal_kwargs in cases:
+            with self.subTest(signal=name):
+                producer.reset_mock()
+                with mock.patch('api.clients.ManagerAPI') as manager, \
+                        mock.patch('api.signals.enqueue_usage') as enqueue:
+                    manager.return_value.enabled = True
+                    handler(sender=type(instance), instance=instance, **signal_kwargs)
+
+                producer.assert_not_called()
+                enqueue.assert_not_called()
+
+    def test_disabled_manager_short_circuits_before_building_any_event(self):
+        cases = (
+            (signals.app_changed_handle, self.app, self.app.to_usage, {
+                'created': False, 'update_fields': {'structure'},
+            }),
+            (signals.config_changed_handle, self.config, self.app.to_usage, {
+                'created': True, 'update_fields': None,
+            }),
+            (signals.volume_changed_handle, self.volume, self.volume.to_usage, {
+                'created': True, 'update_fields': None,
+            }),
+        )
+        for handler, instance, producer, signal_kwargs in cases:
+            with self.subTest(handler=handler.__name__):
+                producer.reset_mock()
+                with mock.patch('api.clients.ManagerAPI') as manager, \
+                        mock.patch('api.signals.enqueue_usage') as enqueue, \
+                        mock.patch('api.signals.uuid.uuid4') as event_key:
+                    manager.return_value.enabled = False
+                    handler(sender=type(instance), instance=instance, **signal_kwargs)
+
+                producer.assert_not_called()
+                enqueue.assert_not_called()
+                event_key.assert_not_called()
+
+    def test_each_real_time_emission_uses_a_new_event_key(self):
+        keys = [uuid.UUID(int=1), uuid.UUID(int=2)]
+        with mock.patch('api.clients.ManagerAPI') as manager, \
+                mock.patch('api.signals.enqueue_usage'), \
+                mock.patch('api.signals.uuid.uuid4', side_effect=keys):
+            manager.return_value.enabled = True
+            for _ in range(2):
+                signals.app_changed_handle(
+                    sender=App, instance=self.app, created=False,
+                    update_fields={'structure'})
+
+        self.assertEqual(
+            [call.kwargs['event_key'] for call in self.app.to_usage.call_args_list],
+            [key.hex for key in keys])
+        self.assertNotEqual(keys[0].hex, keys[1].hex)
+
+
+@override_settings(WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
+class UsageCommandTest(SimpleTestCase):
+
+    def setUp(self):
+        self.app = App(
+            id='usage-app',
+            uuid=uuid.UUID('12345678-1234-5678-1234-567812345678'),
+            workspace_id=uuid.UUID('87654321-4321-8765-4321-876543218765'),
+        )
+        self.now = datetime.fromtimestamp(1700001234.75, tz=timezone.utc)
+        self.network_item = {
+            'metric': {
+                'namespace': 'usage-app', 'pod': 'web-1', 'direction': 'ingress',
+            },
+            'value': [1700000000, '12.5'],
+        }
+        self.volume_item = {
+            'metric': {
+                'namespace': 'usage-app', 'persistentvolumeclaim': 'data',
+                'storageclass': 'csi',
+            },
+            'value': [1700000000, '1073741824'],
+        }
+
+    def test_network_command_enqueues_exact_canonical_payload(self):
+        module = 'api.management.commands.upload_network_usage'
+        with mock.patch.object(App.objects, 'all', return_value=[self.app]), \
+                mock.patch(f'{module}.monitor.query_network_usage',
+                           new=mock.AsyncMock(return_value=[self.network_item])), \
+                mock.patch(f'{module}.timezone.now', return_value=self.now), \
+                mock.patch(f'{module}.random.randint', return_value=60), \
+                mock.patch(f'{module}.enqueue_usage') as enqueue:
+            call_command('upload_network_usage')
+
+        enqueue.assert_called_once_with([{
+            'app_id': '12345678-1234-5678-1234-567812345678',
+            'workspace': '87654321-4321-8765-4321-876543218765',
+            'type': 'network',
+            'unit': 'bytes',
+            'name': 'ingress',
+            'usage': 12.5,
+            'kwargs': {'pod': 'web-1'},
+            'timestamp': 1699995600,
+            'identifier': '9d2f1e2fcf41f9d584296962887f7e143117990b988b7464f488e2cb99a7868e',
+        }], available_at=self.now + timedelta(seconds=60))
+
+    def test_volume_command_enqueues_exact_canonical_payload(self):
+        module = 'api.management.commands.upload_volume_usage'
+        with mock.patch.object(App.objects, 'all', return_value=[self.app]), \
+                mock.patch(f'{module}.monitor.query_volume_usage',
+                           new=mock.AsyncMock(return_value=[self.volume_item])), \
+                mock.patch(f'{module}.timezone.now', return_value=self.now), \
+                mock.patch(f'{module}.random.randint', return_value=60), \
+                mock.patch(f'{module}.enqueue_usage') as enqueue:
+            call_command('upload_volume_usage')
+
+        enqueue.assert_called_once_with([{
+            'app_id': '12345678-1234-5678-1234-567812345678',
+            'workspace': '87654321-4321-8765-4321-876543218765',
+            'type': 'volume',
+            'unit': 'bytes',
+            'name': 'csi',
+            'usage': 1073741824.0,
+            'kwargs': {'persistentvolumeclaim': 'data'},
+            'timestamp': 1699995600,
+            'identifier': '03cb890e27006176cce84a81c3c61f02bd763ed9f62b421d626c0ccdd3d8d06a',
+        }], available_at=self.now + timedelta(seconds=60))
+
+    def test_metric_commands_split_batches_at_one_thousand_events(self):
+        cases = (
+            ('upload_network_usage', 'query_network_usage', self.network_item),
+            ('upload_volume_usage', 'query_volume_usage', self.volume_item),
+        )
+        for command, query, item in cases:
+            with self.subTest(command=command):
+                module = f'api.management.commands.{command}'
+                with mock.patch.object(App.objects, 'all', return_value=[self.app]), \
+                        mock.patch(f'{module}.monitor.{query}',
+                                   new=mock.AsyncMock(return_value=[item] * 1001)), \
+                        mock.patch(f'{module}.timezone.now', return_value=self.now), \
+                        mock.patch(f'{module}.random.randint', side_effect=[1, 2]), \
+                        mock.patch(f'{module}.enqueue_usage') as enqueue:
+                    call_command(command)
+
+                self.assertEqual([len(call.args[0]) for call in enqueue.call_args_list], [1000, 1])
+                self.assertEqual(
+                    [call.kwargs['available_at'] for call in enqueue.call_args_list],
+                    [self.now + timedelta(seconds=1), self.now + timedelta(seconds=2)])
+
+    def test_empty_commands_do_not_enqueue_empty_batches(self):
+        modules = {
+            name: f'api.management.commands.upload_{name}_usage'
+            for name in ('app', 'gateway', 'volume', 'network')
+        }
+        with mock.patch.object(App.objects, 'all', return_value=[]), \
+                mock.patch.object(Gateway.objects, 'all', return_value=[]), \
+                mock.patch(f"{modules['app']}.enqueue_usage") as app_enqueue, \
+                mock.patch(f"{modules['gateway']}.enqueue_usage") as gateway_enqueue, \
+                mock.patch(f"{modules['volume']}.enqueue_usage") as volume_enqueue, \
+                mock.patch(f"{modules['network']}.enqueue_usage") as network_enqueue:
+            for command in ('app', 'gateway', 'volume', 'network'):
+                with self.subTest(command=command):
+                    call_command(f'upload_{command}_usage')
+
+        for enqueue in (app_enqueue, gateway_enqueue, volume_enqueue, network_enqueue):
+            enqueue.assert_not_called()
+
+    def test_commands_use_lightweight_disabled_guard(self):
+        for manager_url in (None, '', '   '):
+            with self.subTest(manager_url=manager_url), \
+                    override_settings(WORKFLOW_MANAGER_URL=manager_url), \
+                    mock.patch('api.clients.ManagerAPI') as manager, \
+                    mock.patch.object(App.objects, 'all') as apps, \
+                    mock.patch.object(Gateway.objects, 'all') as gateways:
+                for resource in ('app', 'gateway', 'volume', 'network'):
+                    call_command(f'upload_{resource}_usage')
+
+                manager.assert_not_called()
+                apps.assert_not_called()
+                gateways.assert_not_called()
 
 
 class UsageDeliveryTest(TransactionTestCase):

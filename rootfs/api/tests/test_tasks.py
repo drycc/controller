@@ -17,6 +17,7 @@ from api.models.volume import Volume
 from api.settings.celery import app as celery_app
 from api.tasks import (
     delete_pod, dispatch_alert_message, mount_app, restart_app, run_pipeline, scale_app,
+    send_usage,
 )
 from api.tests import adapter, DryccTransactionTestCase
 from api.utils import DeployLock
@@ -46,6 +47,21 @@ class CeleryConfigTest(SimpleTestCase):
             'queue': 'controller.high',
             'exchange': 'controller.priority',
             'routing_key': 'controller.priority.high',
+        })
+
+    def test_send_usage_triggers_one_outbox_delivery_without_payload(self):
+        with mock.patch('api.usage.deliver_pending_usage') as deliver:
+            result = send_usage.apply(args=())
+
+        self.assertTrue(result.successful(), result.result)
+        deliver.assert_called_once_with()
+
+    def test_send_usage_keeps_stable_name_and_low_priority_route(self):
+        self.assertEqual(send_usage.name, 'api.tasks.send_usage')
+        self.assertEqual(celery_app.conf.task_routes.get('api.tasks.send_usage'), {
+            'queue': 'controller.low',
+            'exchange': 'controller.priority',
+            'routing_key': 'controller.priority.low',
         })
 
     def test_run_pipeline_time_limits_cover_pipeline_budget(self):
