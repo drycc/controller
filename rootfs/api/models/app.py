@@ -464,7 +464,7 @@ class DeployMixin(AppBaseMixin):
                             args=release.get_deploy_args(scale_type),
                             **kwargs,
                         ),
-                        lambda future: self.log(
+                        lambda future, scale_type=scale_type: self.log(
                             "deploy and unlock callback: "
                             f"{[future.result(), lock.release([scale_type])]}"
                         ),

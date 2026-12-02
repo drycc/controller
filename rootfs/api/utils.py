@@ -227,13 +227,28 @@ def apply_tasks(tasks):
     if not tasks:
         return
 
-    executor = concurrent.futures.ThreadPoolExecutor(settings.DRYCC_APPLY_TASKS)
-    for future, callback in [(executor.submit(task[0]), task[1]) for task in tasks]:
-        future.add_done_callback(callback)
-        error = future.exception()
-        if error is not None:
-            raise error
-    executor.shutdown(wait=True)
+    callback_errors = []
+
+    def run_callback(future, callback):
+        try:
+            callback(future)
+        except Exception as error:
+            logger.exception("task callback failed")
+            callback_errors.append(error)
+
+    with concurrent.futures.ThreadPoolExecutor(settings.DRYCC_APPLY_TASKS) as executor:
+        futures = []
+        for task, callback in tasks:
+            future = executor.submit(task)
+            future.add_done_callback(
+                lambda future, callback=callback: run_callback(future, callback))
+            futures.append(future)
+        concurrent.futures.wait(futures)
+
+    errors = [future.exception() for future in futures if future.exception() is not None]
+    errors.extend(callback_errors)
+    if errors:
+        raise errors[0]
 
 
 def get_next_uid(model, uid_field='uid'):

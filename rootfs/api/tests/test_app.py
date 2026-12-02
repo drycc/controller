@@ -9,6 +9,8 @@ import logging
 from unittest import mock
 import random
 import requests
+import threading
+import time
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -20,7 +22,7 @@ from api.models.base import PTYPE_WEB
 from api.models.workspace import Workspace, WorkspaceMember
 from scheduler import KubeException, KubeHTTPException
 
-from api.exceptions import DryccException
+from api.exceptions import DryccException, ServiceUnavailable
 from api.tests import adapter, DryccTestCase, DryccTransactionTestCase
 import requests_mock
 
@@ -832,6 +834,71 @@ class AppTest(DryccTestCase):
         self.assertEqual(s['deploy_batches'], 3)
         self.assertEqual(s['deploy_timeout'], 60)
         self.assertEqual(s['termination_grace_period_seconds'], 90)
+
+    def test_deploy_callbacks_release_each_ptype(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        release = mock.Mock(version_name='v2')
+        prev_release = mock.Mock(version_name='v1')
+        with (
+            mock.patch.object(app, '_preflight_deploy'),
+            mock.patch.object(app, 'set_application_config'),
+            mock.patch.object(app, 'log'),
+            mock.patch.object(app, '_create_default_ingress'),
+            mock.patch('scheduler.KubeHTTPClient.deploy', return_value=None),
+            mock.patch('api.models.app.DeployLock') as deploy_lock,
+        ):
+            app._deploy(
+                {'web': {'routable': False}, 'worker': {'routable': False}},
+                None,
+                prev_release,
+                release,
+                False,
+                False,
+            )
+
+        self.assertCountEqual(
+            deploy_lock.return_value.release.call_args_list,
+            [mock.call(['web']), mock.call(['worker'])],
+        )
+
+    def test_deploy_rolls_back_after_all_tasks_finish(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        release = mock.Mock(version_name='v2')
+        prev_release = mock.Mock(version_name='v1')
+        worker_started = threading.Event()
+        worker_finished = threading.Event()
+        rollback_observations = []
+
+        def deploy(*args, **kwargs):
+            if kwargs['name'].endswith('-web'):
+                if not worker_started.wait(timeout=1):
+                    raise KubeException('worker did not start')
+                raise KubeException('deploy failed')
+            worker_started.set()
+            time.sleep(0.1)
+            worker_finished.set()
+
+        def rollback(*args):
+            rollback_observations.append(worker_finished.is_set())
+
+        with (
+            mock.patch.object(app, '_preflight_deploy'),
+            mock.patch.object(app, 'set_application_config'),
+            mock.patch.object(app, 'log'),
+            mock.patch.object(app, 'deploy', side_effect=rollback),
+            mock.patch('scheduler.KubeHTTPClient.deploy', side_effect=deploy),
+        ):
+            with self.assertRaises(ServiceUnavailable):
+                app._deploy(
+                    {'web': {'routable': False}, 'worker': {'routable': False}},
+                    None,
+                    prev_release,
+                    release,
+                    False,
+                    True,
+                )
+
+        self.assertEqual(rollback_observations, [True])
 
     def test_app_name_bad_regex(self, mock_requests):
         """

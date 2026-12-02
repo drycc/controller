@@ -1,4 +1,6 @@
+import threading
 import unittest
+from unittest import mock
 from api import utils
 
 
@@ -93,3 +95,56 @@ class TestUtils(unittest.TestCase):
 
         c = utils.dict_merge(a, b)
         self.assertEqual(c, b)
+
+    def test_apply_tasks_waits_for_tasks_and_callbacks(self):
+        finish_slow = threading.Event()
+        slow_started = threading.Event()
+        failed = threading.Event()
+        returned = threading.Event()
+        callbacks = []
+        errors = []
+
+        def fail():
+            if not slow_started.wait(timeout=1):
+                raise RuntimeError('slow task did not start')
+            failed.set()
+            raise RuntimeError('deploy failed')
+
+        def slow():
+            slow_started.set()
+            if not finish_slow.wait(timeout=1):
+                raise RuntimeError('slow task was not released')
+
+        def run_tasks():
+            try:
+                utils.apply_tasks([
+                    (fail, lambda future: callbacks.append('fail')),
+                    (slow, lambda future: callbacks.append('slow')),
+                ])
+            except Exception as error:
+                errors.append(error)
+            finally:
+                returned.set()
+
+        thread = threading.Thread(target=run_tasks)
+        thread.start()
+        try:
+            self.assertTrue(failed.wait(timeout=1))
+            self.assertFalse(returned.wait(timeout=0.05), 'apply_tasks returned early')
+        finally:
+            finish_slow.set()
+            thread.join(timeout=1)
+
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(str(errors[0]), 'deploy failed')
+        self.assertCountEqual(callbacks, ['fail', 'slow'])
+
+    def test_apply_tasks_raises_callback_errors(self):
+        def callback(future):
+            raise ValueError('cleanup failed')
+
+        with mock.patch.object(utils.logger, 'exception') as log_exception:
+            with self.assertRaisesRegex(ValueError, 'cleanup failed'):
+                utils.apply_tasks([(lambda: None, callback)])
+        log_exception.assert_called_once_with('task callback failed')
