@@ -40,6 +40,20 @@ class ManagerAPITest(SimpleTestCase):
             'workspaces/myworkspace/status/',
         )
 
+    @override_settings(WORKFLOW_MANAGER_URL='')
+    @mock.patch(
+        'api.clients.PassportAPI.headers',
+        new_callable=mock.PropertyMock,
+        return_value={},
+    )
+    @mock.patch('api.clients.cache.get', return_value=None)
+    def test_workspace_status_empty_url_preserves_request_behavior(
+            self, cache_get, passport_headers):
+        client = ManagerAPI()
+
+        with self.assertRaises(requests.exceptions.MissingSchema):
+            client.get_workspace_status('myworkspace')
+
 
 @override_settings(WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
 @mock.patch(
@@ -99,13 +113,15 @@ class ManagerAPISendUsageTest(SimpleTestCase):
 
         self.assertEqual(post.call_args.kwargs['timeout'], 7)
 
-    @override_settings(WORKFLOW_MANAGER_URL='')
-    def test_send_usage_is_disabled_for_empty_manager_url(self, passport_headers):
-        client = ManagerAPI()
+    def test_send_usage_is_disabled_for_blank_manager_url(self, passport_headers):
+        for manager_url in (None, '', '   '):
+            with self.subTest(manager_url=manager_url):
+                with override_settings(WORKFLOW_MANAGER_URL=manager_url):
+                    client = ManagerAPI()
 
-        self.assertFalse(client.enabled)
-        self.assertIsNone(client.base_url)
-        with requests_mock.Mocker() as mock_requests:
-            self.assertIsNone(client.send_usage([]))
+                    self.assertEqual(client.enabled, manager_url is not None)
+                    self.assertEqual(client.base_url, manager_url)
+                    with requests_mock.Mocker() as mock_requests:
+                        self.assertIsNone(client.send_usage([]))
 
-        self.assertEqual(len(mock_requests.request_history), 0)
+                    self.assertEqual(len(mock_requests.request_history), 0)

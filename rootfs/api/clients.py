@@ -90,10 +90,11 @@ class ManagerAPI(object):
 
     @property
     def enabled(self):
-        return bool(settings.WORKFLOW_MANAGER_URL)
+        return settings.WORKFLOW_MANAGER_URL is not None
 
     def send_usage(self, usage: List[Dict[str, str]]):
-        if not self.enabled:
+        manager_url = settings.WORKFLOW_MANAGER_URL
+        if not manager_url or not manager_url.strip():
             logger.info("WORKFLOW_MANAGER_URL is not set, skipping send_usage")
             return
         url = f"{self.base_url}/usage/"
