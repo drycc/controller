@@ -19,6 +19,15 @@ The Controller is the central API server for [Drycc Workflow][workflow]. It is i
 * Configure an application
 * Create a new user
 
+# Deployment
+
+## Celery serializer upgrades
+
+Before switching workers to JSON-only serialization, stop task producers and drain all legacy
+pickle messages from the broker. For a rolling upgrade, first deploy producers that emit JSON
+while workers still accept pickle, drain the remaining pickle messages, and only then disable
+pickle acceptance. Do not switch directly while legacy pickle messages remain queued.
+
 # Development
 
 The Drycc project welcomes contributions from all developers. The high-level process for development matches many other open source projects. See below for an outline.

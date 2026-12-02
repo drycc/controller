@@ -5,15 +5,26 @@ import requests_mock
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db import transaction
+from django.test import SimpleTestCase
 
 from api.models.app import App
 from api.models.build import Build
 from api.models.release import Release
 from api.models.volume import Volume
+from api.settings.celery import app as celery_app
 from api.tasks import delete_pod, mount_app, restart_app, run_pipeline, scale_app
 from api.tests import adapter, DryccTransactionTestCase
 
 User = get_user_model()
+
+
+class CeleryConfigTest(SimpleTestCase):
+
+    def test_json_serialization_only(self):
+        self.assertEqual(celery_app.conf.task_serializer, 'json')
+        self.assertEqual(celery_app.conf.accept_content, {'json'})
+        self.assertEqual(celery_app.conf.result_accept_content, {'json'})
+        self.assertEqual(celery_app.conf.result_serializer, 'json')
 
 
 @requests_mock.Mocker(real_http=True, adapter=adapter)
