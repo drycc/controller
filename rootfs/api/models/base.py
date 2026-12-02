@@ -10,7 +10,8 @@ from django.contrib.auth.models import AbstractUser
 from django.utils.translation import gettext_lazy as _
 
 
-from api.utils import get_httpclient, validate_json, get_scheduler
+from api.utils import get_httpclient, get_scheduler
+from api.validators import validate_json
 from scheduler import KubeHTTPException
 
 

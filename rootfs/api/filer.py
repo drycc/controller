@@ -7,8 +7,9 @@ from django.core.cache import cache
 from asgiref.sync import sync_to_async
 
 from .exceptions import DryccException
+from .locks import CacheLock
 from .tasks import send_app_log
-from .utils import random_string, CacheLock, get_scheduler
+from .utils import random_string, get_scheduler
 
 logger = logging.getLogger(__name__)
 

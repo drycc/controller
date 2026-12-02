@@ -4,7 +4,7 @@ import api.models.app
 import api.models.certificate
 import api.models.key
 import api.models.tls
-import api.utils
+import api.validators
 from django.conf import settings
 import django.contrib.auth.models
 import django.contrib.auth.validators
@@ -92,7 +92,7 @@ class Migration(migrations.Migration):
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('created', models.DateTimeField(auto_now_add=True)),
                 ('updated', models.DateTimeField(auto_now=True)),
-                ('name', models.CharField(max_length=253, unique=True, validators=[api.utils.validate_label])),
+                ('name', models.CharField(max_length=253, unique=True, validators=[api.validators.validate_label])),
                 ('certificate', models.TextField(validators=[api.models.certificate.validate_certificate])),
                 ('key', models.TextField(validators=[api.models.certificate.validate_private_key])),
                 ('common_name', models.TextField(editable=False, null=True)),
@@ -168,7 +168,7 @@ class Migration(migrations.Migration):
                 ('uuid', models.UUIDField(auto_created=True, default=uuid.uuid4, editable=False, primary_key=True, serialize=False, unique=True, verbose_name='UUID')),
                 ('created', models.DateTimeField(auto_now_add=True)),
                 ('updated', models.DateTimeField(auto_now=True)),
-                ('name', models.CharField(max_length=63, validators=[api.utils.validate_label])),
+                ('name', models.CharField(max_length=63, validators=[api.validators.validate_label])),
                 ('size', models.CharField(max_length=128)),
                 ('path', models.JSONField(blank=True, default=dict)),
                 ('app', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='api.app')),
@@ -244,7 +244,7 @@ class Migration(migrations.Migration):
                 ('uuid', models.UUIDField(auto_created=True, default=uuid.uuid4, editable=False, primary_key=True, serialize=False, unique=True, verbose_name='UUID')),
                 ('created', models.DateTimeField(auto_now_add=True)),
                 ('updated', models.DateTimeField(auto_now=True)),
-                ('name', models.CharField(max_length=63, validators=[api.utils.validate_label])),
+                ('name', models.CharField(max_length=63, validators=[api.validators.validate_label])),
                 ('plan', models.CharField(max_length=128)),
                 ('data', models.JSONField(blank=True, default=dict)),
                 ('status', models.TextField(blank=True, null=True)),

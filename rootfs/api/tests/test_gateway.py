@@ -19,7 +19,7 @@ from api.models.gateway import Gateway, Route
 from api.models.release import Release
 from api.models.service import Service
 from api.models.tls import TLS
-from api.utils import validate_json
+from api.validators import validate_json
 from api.tests import TEST_ROOT, DryccTransactionTestCase
 from api.serializers.schemas.rules import SCHEMA as RULES_SCHEMA
 from scheduler import KubeException, KubeHTTPException

@@ -2,7 +2,7 @@ import logging
 from functools import partial
 from django.db import models
 from django.contrib.auth import get_user_model
-from api.utils import dict_diff
+from scheduler.datautils import dict_diff
 from api.exceptions import DryccException, UnprocessableEntity
 from .release import Release
 from .base import UuidAuditedModel

@@ -1,4 +1,4 @@
-from api import utils
+from scheduler.datautils import dict_merge
 from scheduler.resources import Resource
 
 
@@ -20,7 +20,7 @@ class NetworkPolicy(Resource):
                 }
             }
         }
-        data = utils.dict_merge(data, kwargs)
+        data = dict_merge(data, kwargs)
         if "version" in kwargs:
             data["metadata"]["resourceVersion"] = kwargs.get("version")
         return data

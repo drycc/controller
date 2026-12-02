@@ -1,13 +1,15 @@
 import logging
 import copy
 import json
+import math
 import uuid
 import hashlib
 from django.db import models, transaction
 from django.conf import settings
 from django.template import Template, Context
 from django.contrib.auth import get_user_model
-from api.utils import unit_to_bytes, validate_label, log_app_message
+from api.utils import log_app_message
+from api.validators import validate_label
 from api.exceptions import DryccException, ServiceUnavailable
 from api.usage import build_usage_event
 from scheduler import KubeException
@@ -15,6 +17,31 @@ from .base import UuidAuditedModel, handle_k8s_upsert_error
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
+
+
+def unit_to_bytes(size):
+    """
+    size: str
+    where unit in K, M, G, T convert to B
+    """
+    if size[-2:-1].isalpha() and size[-1].isalpha():
+        size = size[:-1]
+    if size[-1].isalpha():
+        size = size.upper()
+    _ = float(size[:-1])
+    if size[-1] == 'K':
+        _ *= math.pow(1024, 1)
+    elif size[-1] == 'M':
+        _ *= math.pow(1024, 2)
+    elif size[-1] == 'G':
+        _ *= math.pow(1024, 3)
+    elif size[-1] == 'G':
+        _ *= math.pow(1024, 3)
+    elif size[-1] == 'T':
+        _ *= math.pow(1024, 4)
+    elif size[-1] == 'P':
+        _ *= math.pow(1024, 5)
+    return round(_)
 
 
 class Volume(UuidAuditedModel):

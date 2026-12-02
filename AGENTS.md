@@ -20,10 +20,13 @@ controller/
       exceptions.py         # Custom exception classes
       urls.py               # URL routing
       viewsets.py           # Base ViewSet classes
-      utils.py              # Helper functions
+      utils.py              # HTTP, logging, scheduler factory, and task helpers
+      validators.py         # Reusable model/serializer validators
+      locks.py              # Cache-backed application and deployment locks
       tasks.py              # Celery tasks
     scheduler/              # Kubernetes API client
       __init__.py           # KubeHTTPClient (base HTTP layer)
+      datautils.py          # Django-independent nested data helpers
       drycc/                # Drycc-specific operations built on the K8s client
         archiver.py         # Namespace Deployment/StatefulSet/HPA archive + restore
       resources/            # K8s resource implementations
@@ -392,6 +395,10 @@ re_path(r'^workspaces/(?P<id>[-_\w]+)/members/?$',
 - Flat resources filter via `?workspace=` query param
 
 ## Scheduler / K8s Conventions
+
+- The scheduler must not import `api.*`. Shared Django-independent data helpers live in
+  `scheduler/datautils.py`. Application log delivery is injected by `api.utils.get_scheduler()`
+  through `app_log_handler`; keep Quickwit and Django concerns out of the scheduler client.
 
 ### Resource Pattern
 

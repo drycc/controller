@@ -2,7 +2,8 @@ import logging
 from functools import partial
 from django.db import models
 from django.contrib.auth import get_user_model
-from api.utils import validate_json, validate_label, log_app_message
+from api.utils import log_app_message
+from api.validators import validate_json, validate_label
 from api.exceptions import ServiceUnavailable
 from scheduler import KubeException
 from .base import AuditedModel, PTYPE_MAX_LENGTH, handle_k8s_upsert_error

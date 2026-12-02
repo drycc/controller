@@ -9,9 +9,11 @@ from django.db.models import F, Func, Value, JSONField
 from api.tasks import run_pipeline
 from api.exceptions import DryccException, AlreadyExists
 from scheduler import KubeHTTPException
+from scheduler.datautils import dict_diff
 from scheduler.resources.pod import DEFAULT_CONTAINER_PORT
 
-from ..utils import DeployLock, dict_diff, log_app_message
+from ..locks import DeployLock
+from ..utils import log_app_message
 
 from .base import UuidAuditedModel, PTYPE_WEB
 from .appsettings import AppSettings

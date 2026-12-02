@@ -1,4 +1,4 @@
-from api import utils
+from scheduler.datautils import dict_merge
 from scheduler.resources import Resource
 
 
@@ -17,7 +17,7 @@ class PersistentVolume(Resource):
                 'labels': labels
             },
         }
-        data = utils.dict_merge(data, kwargs)
+        data = dict_merge(data, kwargs)
         if version:
             data["metadata"]["resourceVersion"] = version
         return data

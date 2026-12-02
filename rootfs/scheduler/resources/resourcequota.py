@@ -1,4 +1,4 @@
-from api import utils
+from scheduler.datautils import dict_merge
 from scheduler.resources import Resource
 
 
@@ -16,7 +16,7 @@ class ResourceQuota(Resource):
                 'labels': {'heritage': 'drycc'},
             },
         }
-        return utils.dict_merge(data, kwargs)
+        return dict_merge(data, kwargs)
 
     def create(self, namespace, name, ignore_exception=False, **kwargs):
         manifest = self.manifest(namespace, name, **kwargs)

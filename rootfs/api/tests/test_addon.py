@@ -435,7 +435,7 @@ class AddonClassTest(DryccTransactionTestCase):
         self.assertIn('500', response.data['error']['message'])
 
     def test_jsonpath_get_set_del(self):
-        from api.utils import jsonpath
+        from scheduler.datautils import jsonpath
 
         data = {'a': {'b': {'c': 1}}}
         # get (default action)

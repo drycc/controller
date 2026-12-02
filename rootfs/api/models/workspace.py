@@ -11,7 +11,8 @@ from django.core.cache import cache
 from django.template.loader import render_to_string
 
 from rest_framework.exceptions import ValidationError
-from api.utils import validate_reserved_names, get_local_host, get_next_uid
+from api.utils import get_local_host, get_next_uid
+from api.validators import validate_reserved_names
 from api.models.base import UuidAuditedModel
 
 User = get_user_model()

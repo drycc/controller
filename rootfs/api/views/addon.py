@@ -9,7 +9,8 @@ from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
 from api import models, serializers
-from api.utils import get_scheduler, jsonpath
+from api.utils import get_scheduler
+from scheduler.datautils import jsonpath
 from api.views.app import AppFilterViewSet
 
 

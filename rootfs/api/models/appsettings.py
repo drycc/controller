@@ -6,8 +6,9 @@ from django.db import transaction
 
 from rest_framework.exceptions import NotFound
 from django.contrib.auth import get_user_model
-from api.utils import dict_diff, log_app_message
+from api.utils import log_app_message
 from api.exceptions import DryccException, AlreadyExists, UnprocessableEntity
+from scheduler.datautils import dict_diff
 from .base import UuidAuditedModel
 
 User = get_user_model()

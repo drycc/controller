@@ -11,7 +11,8 @@ from packaging.version import Version, parse
 from requests_toolbelt import user_agent
 from urllib.parse import urljoin
 
-from api import utils, __version__ as drycc_version
+from drycc import __version__ as drycc_version
+from scheduler.datautils import dict_merge
 from scheduler.exceptions import KubeException, KubeHTTPException
 
 
@@ -43,11 +44,12 @@ class KubeHTTPClient(object):
     DATETIME_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
     resource_mapping = OrderedDict()
 
-    def __init__(self, url, k8s_api_verify_tls=True, metadata=None):
+    def __init__(self, url, k8s_api_verify_tls=True, metadata=None, app_log_handler=None):
         self.url = url
         self.k8s_api_verify_tls = k8s_api_verify_tls
         self._session = None
         self.metadata = {} if metadata is None else metadata
+        self.app_log_handler = app_log_handler
 
         # map the various k8s Resources to an internal property
         from scheduler.resources import Resource  # lazy load
@@ -150,8 +152,7 @@ class KubeHTTPClient(object):
 
         return query
 
-    @staticmethod
-    def log(namespace, message, level=logging.INFO):
+    def log(self, namespace, message, level=logging.INFO):
         """Logs a message in the context of this application.
 
         This prefixes log messages with a namespace "tag".
@@ -159,7 +160,8 @@ class KubeHTTPClient(object):
         sort like releasing or scaling, will be considered as "belonging" to the application
         instead of the controller and will be handled accordingly.
         """
-        utils.send_app_log(namespace, message, level)
+        if self.app_log_handler is not None:
+            self.app_log_handler(namespace, message, level)
         logger.log(level, "[{}]: {}".format(namespace, message))
 
     def _request(self, method, path, **kwargs):
@@ -185,7 +187,7 @@ class KubeHTTPClient(object):
     def _merge_metadata(self, json_body):
         """Merge instance metadata into the JSON body (mutates json_body in place)."""
         if json_body is not None and "metadata" in json_body and self.metadata:
-            json_body["metadata"] = utils.dict_merge(json_body["metadata"], self.metadata)
+            json_body["metadata"] = dict_merge(json_body["metadata"], self.metadata)
         return json_body
 
     def http_post(self, path, json=None, **kwargs):

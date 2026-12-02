@@ -8,7 +8,7 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 
 from api.models.key import Key
-from api.utils import fingerprint
+from api.models.key import fingerprint
 from api.tests import DryccTestCase
 
 User = get_user_model()

@@ -20,7 +20,7 @@ from api.tasks import (
     send_usage,
 )
 from api.tests import adapter, DryccTransactionTestCase
-from api.utils import DeployLock
+from api.locks import DeployLock
 from scheduler import KubeException, KubeHTTPException
 
 User = get_user_model()

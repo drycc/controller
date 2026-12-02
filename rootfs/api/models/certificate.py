@@ -10,7 +10,7 @@ from django.db import models
 from django.core.exceptions import SuspiciousOperation
 from django.contrib.auth import get_user_model
 from rest_framework.exceptions import ValidationError
-from api.utils import validate_label
+from api.validators import validate_label
 from api.exceptions import ServiceUnavailable
 from scheduler import KubeException
 from .base import AuditedModel

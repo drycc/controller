@@ -3,7 +3,8 @@ from django.db import models
 from django.conf import settings
 from django.core.exceptions import ValidationError
 
-from api.utils import validate_json, validate_label, log_app_message
+from api.utils import log_app_message
+from api.validators import validate_json, validate_label
 from api.exceptions import ServiceUnavailable
 from api.usage import build_usage_event
 from scheduler import KubeException

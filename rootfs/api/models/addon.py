@@ -3,9 +3,10 @@ import re
 from django.db import models
 from rest_framework.exceptions import ValidationError
 
-from api.utils import validate_reserved_names, jsonpath
+from api.validators import validate_reserved_names
 from api.exceptions import DryccException
 from scheduler import KubeHTTPException, KubeException
+from scheduler.datautils import jsonpath
 from .base import UuidAuditedModel
 
 

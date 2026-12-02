@@ -36,16 +36,18 @@ from django.db.models import F, Func, Value, JSONField
 from django.contrib.auth import get_user_model
 from rest_framework.exceptions import ValidationError
 
-from api.utils import get_httpclient, dict_diff, get_next_uid, log_app_message
+from api.locks import CacheLock, DeployLock
+from api.utils import (
+    apply_tasks,
+    get_httpclient,
+    get_next_uid,
+    log_app_message,
+    random_string,
+)
+from api.validators import validate_reserved_names
 from api.exceptions import AlreadyExists, Conflict, DryccException, ServiceUnavailable
 from api.usage import build_usage_event
-from api.utils import (
-    CacheLock,
-    DeployLock,
-    generate_app_name,
-    apply_tasks,
-    validate_reserved_names,
-)
+from scheduler.datautils import dict_diff
 from scheduler import KubeHTTPException, KubeException
 from scheduler.drycc.archiver import NamespaceArchiver
 from .gateway import Gateway, Route
@@ -60,6 +62,11 @@ from .base import UuidAuditedModel, PTYPE_WEB, PTYPE_RUN, DEFAULT_HTTP_PORT
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
+
+
+def generate_app_name():
+    """Return a randomly-generated memorable name."""
+    return "{}-{}".format(random_string(6), random_string(8))
 
 
 # http://kubernetes.io/v1.1/docs/design/identifiers.html

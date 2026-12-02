@@ -8,8 +8,8 @@ from unittest.mock import patch
 from django.core.cache import cache
 from django.test import override_settings
 
+from api.locks import CacheLock, DeployLock
 from api.tests import DryccTestCase
-from api.utils import CacheLock, DeployLock
 
 
 REDIS_CACHES = {
@@ -189,7 +189,7 @@ class TestRedisLock(DryccTestCase):
 
         with (patch.object(CacheLock, 'acquire', return_value=True),
               patch.object(CacheLock, 'release'),
-              patch('api.utils.cache') as cache_mock):
+              patch('api.locks.cache') as cache_mock):
             cache_mock.get.side_effect = get_and_interleave
             cache_mock.set.side_effect = set_and_notify
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:

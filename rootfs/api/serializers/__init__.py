@@ -15,7 +15,7 @@ from rest_framework import serializers
 
 
 from api import models
-from api.utils import validate_json, validate_reserved_names
+from api.validators import validate_json, validate_reserved_names
 from api.models.volume import Volume
 from api.models.base import PTYPE_MIN_LENGTH, PTYPE_MAX_LENGTH
 from .schemas import rules

@@ -1105,8 +1105,8 @@ def session():
 
 
 class MockSchedulerClient(KubeHTTPClient):
-    def __init__(self, url, k8s_api_verify_tls=True, metadata=None):
-        super().__init__(url, k8s_api_verify_tls, metadata)
+    def __init__(self, url, k8s_api_verify_tls=True, metadata=None, app_log_handler=None):
+        super().__init__(url, k8s_api_verify_tls, metadata, app_log_handler)
         self._session = session()
 
         # Final injection pass for any resources
