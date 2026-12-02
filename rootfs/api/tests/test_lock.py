@@ -1,6 +1,24 @@
+import concurrent.futures
+import os
+import threading
 import time
+import uuid
+from unittest.mock import patch
+
+from django.core.cache import cache
+from django.test import override_settings
+
 from api.tests import DryccTestCase
 from api.utils import CacheLock, DeployLock
+
+
+REDIS_CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+        'LOCATION': os.environ.get('DRYCC_VALKEY_URL', 'redis://:@127.0.0.1:6379'),
+        'KEY_PREFIX': f'test-lock-{uuid.uuid4().hex}',
+    }
+}
 
 
 class TestLock(DryccTestCase):
@@ -42,18 +60,104 @@ class TestLock(DryccTestCase):
         self.assertEqual(lock1.acquire(["web"], True), True)
         lock1.release(["web", "bing", "task"])
 
-    def test_deploy_lock_release_clears_ptypes_when_inner_lock_busy(self):
-        """DeployLock.release must clear ptypes even when the inner CacheLock
-        acquisition fails, to prevent a permanent deploy deadlock."""
-        from unittest.mock import patch
-        from django.core.cache import cache
-        app_id = f"test_release_busy_{int(time.time())}"
+    def test_deploy_lock_release_requires_inner_lock(self):
+        app_id = f"test_release_busy_{uuid.uuid4().hex}"
         lock = DeployLock(app_id)
-        # Seed some ptypes as if they were recorded by acquire().
         cache.set(lock.ptypes_key, ["web", "worker"], timeout=3600)
-        # Simulate the inner CacheLock being held by another owner.
         with patch.object(CacheLock, "acquire", return_value=False):
             lock.release(["web", "worker"])
-        # ptypes must be cleared regardless of inner lock failure.
         remaining = cache.get(lock.ptypes_key, [])
-        self.assertEqual(remaining, [])
+        self.assertEqual(set(remaining), {"web", "worker"})
+
+
+@override_settings(CACHES=REDIS_CACHES)
+class TestRedisLock(DryccTestCase):
+
+    def tearDown(self):
+        cache.clear()
+
+    def test_cache_lock_release_does_not_delete_new_owner(self):
+        key = f"test_stale_release_{uuid.uuid4().hex}"
+        old_lock = CacheLock(key)
+        new_lock = CacheLock(key)
+        self.assertTrue(old_lock.acquire(False, timeout=1))
+        time.sleep(1.1)
+        self.assertTrue(new_lock.acquire(False, timeout=5))
+
+        # Model the stale read in the old get -> compare -> delete sequence.
+        with patch.object(cache, 'get', return_value=old_lock.value):
+            old_lock.release()
+
+        self.assertEqual(cache.get(key), new_lock.value)
+
+    def test_concurrent_release_and_acquire_do_not_lose_ptypes(self):
+        app_id = f"test_concurrent_updates_{uuid.uuid4().hex}"
+        lock = DeployLock(app_id)
+        release_lock = DeployLock(app_id)
+        acquire_lock = DeployLock(app_id)
+        self.assertTrue(lock.acquire(["web"]))
+
+        release_read = threading.Event()
+        acquire_written = threading.Event()
+        original_get = cache.get
+        original_set = cache.set
+
+        def get_and_interleave(key, *args, **kwargs):
+            if key == lock.ptypes_key:
+                thread_name = threading.current_thread().name
+                if thread_name == 'acquire':
+                    self.assertTrue(release_read.wait(timeout=5))
+                value = original_get(key, *args, **kwargs)
+                if thread_name == 'release':
+                    release_read.set()
+                    self.assertTrue(acquire_written.wait(timeout=5))
+                return value
+            return original_get(key, *args, **kwargs)
+
+        def set_and_notify(key, value, *args, **kwargs):
+            result = original_set(key, value, *args, **kwargs)
+            if (key == lock.ptypes_key and
+                    threading.current_thread().name == 'acquire'):
+                acquire_written.set()
+            return result
+
+        def release():
+            threading.current_thread().name = 'release'
+            release_lock.release(["web"])
+
+        def acquire():
+            threading.current_thread().name = 'acquire'
+            return acquire_lock.acquire(["worker"], force=True)
+
+        with (patch.object(CacheLock, 'acquire', return_value=True),
+              patch.object(CacheLock, 'release'),
+              patch.object(cache, 'get', side_effect=get_and_interleave),
+              patch.object(cache, 'set', side_effect=set_and_notify)):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+                release_future = executor.submit(release)
+                acquire_future = executor.submit(acquire)
+                release_future.result(timeout=10)
+                self.assertTrue(acquire_future.result(timeout=10))
+
+        self.assertEqual(set(lock.locked(["web", "worker"])), {"worker"})
+
+    def test_concurrent_acquires_enforce_ptype_exclusion(self):
+        app_id = f"test_concurrent_acquire_{uuid.uuid4().hex}"
+        locks = [DeployLock(app_id) for _ in range(3)]
+        barrier = threading.Barrier(len(locks))
+
+        def acquire(lock, ptypes):
+            barrier.wait(timeout=5)
+            return lock.acquire(ptypes)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+            futures = [
+                executor.submit(acquire, locks[0], ["web"]),
+                executor.submit(acquire, locks[1], ["web"]),
+                executor.submit(acquire, locks[2], ["worker"]),
+            ]
+            results = [future.result(timeout=10) for future in futures]
+
+        self.assertEqual(sum(results[:2]), 1)
+        self.assertTrue(results[2])
+        self.assertEqual(set(locks[0].locked(["web", "worker"])), {"web", "worker"})

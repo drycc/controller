@@ -21,7 +21,8 @@ from copy import deepcopy
 from urllib.parse import urljoin
 from django.db import models
 from django.conf import settings
-from django.core.cache import cache
+from django.core.cache import cache, caches
+from django.core.cache.backends.redis import RedisCache
 from django.utils import timezone
 from asgiref.sync import sync_to_async
 from requests_toolbelt import user_agent
@@ -311,6 +312,11 @@ def get_local_host(request):
     return uri[0:uri.find(request.path)]
 
 
+def _get_redis_cache():
+    backend = caches['default']
+    return backend if isinstance(backend, RedisCache) else None
+
+
 class CacheLock(object):
 
     def __init__(self, key):
@@ -327,6 +333,15 @@ class CacheLock(object):
         return value == self.value
 
     def release(self):
+        redis_cache = _get_redis_cache()
+        if redis_cache is not None:
+            key = redis_cache.make_key(self.key)
+            value = redis_cache._cache._serializer.dumps(self.value)
+            redis_cache._cache.get_client(key, write=True).eval(
+                "if redis.call('get', KEYS[1]) == ARGV[1] then "
+                "return redis.call('del', KEYS[1]) else return 0 end",
+                1, key, value)
+            return
         value = cache.get(self.key, None)
         if value != self.value:
             return
@@ -340,7 +355,13 @@ class DeployLock(CacheLock):
         super(DeployLock, self).__init__(f"app:deploy:lock:{app_id}")
 
     def locked(self, ptypes):
-        value = cache.get(self.ptypes_key, [])
+        redis_cache = _get_redis_cache()
+        if redis_cache is not None:
+            key = redis_cache.make_key(self.ptypes_key)
+            client = redis_cache._cache.get_client(key)
+            value = {ptype.decode() for ptype in client.smembers(key)}
+        else:
+            value = cache.get(self.ptypes_key, [])
         locked_ptypes = []
         for ptype in ptypes:
             if ptype in value:
@@ -349,26 +370,44 @@ class DeployLock(CacheLock):
 
     def acquire(self, ptypes, force=False):
         acquired = super(DeployLock, self).acquire()
+        if not acquired:
+            return False
         try:
-            if acquired:
-                value = cache.get(self.ptypes_key, [])
-                if not force and len(self.locked(ptypes)) > 0:
-                    return False
-                value.extend(ptypes)
-                value = list(set(value))
-                cache.set(self.ptypes_key, value, timeout=3600)
-                return True
+            redis_cache = _get_redis_cache()
+            if redis_cache is not None:
+                key = redis_cache.make_key(self.ptypes_key)
+                client = redis_cache._cache.get_client(key, write=True)
+                return bool(client.eval(
+                    "if ARGV[1] == '0' then "
+                    "for i = 2, #ARGV do "
+                    "if redis.call('sismember', KEYS[1], ARGV[i]) == 1 then "
+                    "return 0 end end end "
+                    "for i = 2, #ARGV do "
+                    "redis.call('sadd', KEYS[1], ARGV[i]) end "
+                    "redis.call('expire', KEYS[1], 3600) return 1",
+                    1, key, str(int(force)), *set(ptypes)))
+            value = cache.get(self.ptypes_key, [])
+            if not force and len(self.locked(ptypes)) > 0:
+                return False
+            value.extend(ptypes)
+            value = list(set(value))
+            cache.set(self.ptypes_key, value, timeout=3600)
+            return True
         finally:
-            if acquired:
-                super(DeployLock, self).release()
-        return False
+            super(DeployLock, self).release()
 
     def release(self, ptypes):
-        # Best-effort acquire of the short lock to serialize the ptypes RMW;
-        # cleanup MUST run unconditionally so a stuck inner lock can never
-        # leave ptypes recorded forever (which would deadlock future deploys).
         acquired = super(DeployLock, self).acquire()
+        if not acquired:
+            return
         try:
+            redis_cache = _get_redis_cache()
+            if redis_cache is not None:
+                key = redis_cache.make_key(self.ptypes_key)
+                client = redis_cache._cache.get_client(key, write=True)
+                if ptypes:
+                    client.srem(key, *ptypes)
+                return
             value = cache.get(self.ptypes_key, [])
             if value:
                 for ptype in ptypes:
@@ -376,8 +415,7 @@ class DeployLock(CacheLock):
                         value.remove(ptype)
                 cache.set(self.ptypes_key, value)
         finally:
-            if acquired:
-                super(DeployLock, self).release()
+            super(DeployLock, self).release()
 
 
 class SyncIterToAsyncIter(object):
