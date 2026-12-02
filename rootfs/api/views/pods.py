@@ -77,11 +77,7 @@ class PtypeViewSet(AppFilterViewSet):
             [ptype for ptype in request.data.get("ptypes", "").split(",") if ptype])
         if not ptypes:
             raise DryccException("ptypes is a required field")
-        latest_ptypes = [k for k, v in app.structure.items() if v != 0]
-        not_allow = [ptype for ptype in ptypes if ptype in latest_ptypes]
-        if not_allow:
-            raise DryccException(f'ptype {",".join(not_allow)} should not garbage.')
-        app.clean(ptypes=ptypes)
+        app.clean_ptypes(ptypes)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def scale(self, request, **kwargs):

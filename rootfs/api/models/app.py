@@ -431,6 +431,14 @@ class DeployMixin(AppBaseMixin):
             release.save(update_fields=["state", "failed"])
         self.log(f"{prefix} run completed...")
 
+    def clean_ptypes(self, ptypes):
+        """Clean Kubernetes resources for process types with no active replicas."""
+        latest_ptypes = [k for k, v in self.structure.items() if v != 0]
+        not_allow = [ptype for ptype in ptypes if ptype in latest_ptypes]
+        if not_allow:
+            raise DryccException(f'ptype {",".join(not_allow)} should not garbage.')
+        return self.clean(ptypes=ptypes)
+
     def clean(self, release=None, ptypes=None):
         """Clean old k8s resources."""
         release = release if release else self.release_set.latest()

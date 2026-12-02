@@ -1,5 +1,6 @@
 import re
 import logging
+import secrets
 from django.db import models
 from django.core.mail import send_mail
 from django.utils.translation import gettext_lazy as _
@@ -88,6 +89,25 @@ class WorkspaceInvitation(models.Model):
 
     class Meta:
         unique_together = ('email', 'workspace')
+
+    @classmethod
+    def issue(cls, workspace, inviter, email, request, **kwargs):
+        user = User.objects.filter(email=email).first()
+        if user and workspace.has_member(user):
+            raise ValidationError("User is already a member of the workspace")
+        invitation = cls.objects.filter(
+            email=email, workspace=workspace, accepted=False).first()
+        created = invitation is None
+        if created:
+            cls.objects.filter(email=email, workspace=workspace, accepted=True).delete()
+            invitation = cls.objects.create(
+                email=email, token=secrets.token_hex(64), inviter=inviter,
+                workspace=workspace, **kwargs)
+        if settings.EMAIL_HOST:
+            invitation.send_email(request)
+        else:
+            invitation.accept()
+        return invitation, created
 
     def accept(self):
         if not self.accepted:

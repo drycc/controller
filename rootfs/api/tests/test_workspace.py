@@ -185,6 +185,27 @@ class WorkspaceInvitationTest(DryccTestCase):
         self.assertEqual(response.status_code, 204, response.data)
 
     @mock.patch('api.models.workspace.send_mail')
+    def test_duplicate_invitation_returns_existing_invitation(self, mock_send_mail):
+        response = self.client.post(
+            '/v2/workspaces/testinvite/invitations', {'email': self.user2.email}
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        invitation = WorkspaceInvitation.objects.get(email=self.user2.email)
+
+        response = self.client.post(
+            '/v2/workspaces/testinvite/invitations', {'email': self.user2.email}
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['id'], invitation.id)
+        self.assertEqual(response.data['token'], invitation.token)
+        self.assertEqual(response.data['inviter'], invitation.inviter.username)
+        self.assertEqual(response.data['workspace'], invitation.workspace.id)
+        self.assertEqual(
+            WorkspaceInvitation.objects.filter(
+                email=self.user2.email, workspace=self.workspace).count(), 1)
+
+    @mock.patch('api.models.workspace.send_mail')
     def test_invitation_accept_browser(self, mock_send_mail):
         """Test accepting invitation via browser returns HTML"""
         response = self.client.post(

@@ -55,6 +55,46 @@ class Config(UuidAuditedModel):
             prev_config = None
         return prev_config
 
+    @classmethod
+    def replace_values(cls, app, values, user):
+        config = cls(app=app, values=values)
+        old_config = config.previous()
+        if old_config and old_config.values:
+            replace_ptypes = {v['ptype'] for v in config.values if 'ptype' in v}
+            replace_groups = {v['group'] for v in config.values if 'group' in v}
+            config.merge_field("values", old_config, replace_ptypes, replace_groups)
+        config.save(ignore_update_fields=["values"])
+        config.publish(user)
+        return config
+
+    @classmethod
+    def remove_values_refs(cls, app, values_refs, user):
+        config = cls(app=app, values_refs={})
+        previous = config.previous()
+        old_values_refs = previous.values_refs.copy() if previous else {}
+        for ptype, old_groups in old_values_refs.items():
+            groups_to_delete = values_refs.get(ptype, [])
+            for group in old_groups:
+                if group not in groups_to_delete:
+                    if ptype not in config.values_refs:
+                        config.values_refs[ptype] = [group]
+                    elif group not in config.values_refs[ptype]:
+                        config.values_refs[ptype].append(group)
+        config.save(ignore_update_fields=["values_refs"])
+        config.publish(user)
+        return config
+
+    def publish(self, user):
+        latest_release = Release.latest(self.app)
+        try:
+            build = latest_release.build.merge(self) if latest_release.build else None
+            release = latest_release.new(user, config=self, build=build)
+            if release.build and self.app.appsettings_set.latest().autodeploy:
+                release.deploy(release.ptypes, False)
+        except Exception:
+            self.delete()
+            raise
+
     def envs(self, ptype):
         envs = {}
         # group env

@@ -177,6 +177,17 @@ class Release(UuidAuditedModel):
                 changed_ptypes = changed_ptypes.union(value.keys())
         return list(changed_ptypes)
 
+    def deploy_selected(self, ptypes=None, force_deploy=False):
+        ptypes = set(ptypes or [])
+        if not ptypes:
+            ptypes = self.ptypes
+        else:
+            invalid_ptypes = ptypes.difference(
+                self.ptypes + [d["name"] for d in self.app.list_deployments()])
+            if invalid_ptypes:
+                raise DryccException(f"process type {','.join(invalid_ptypes)} is not exists")
+        return self.deploy(ptypes, force_deploy)
+
     def deploy(self, ptypes=None, force_deploy=False):
         if not self.build:
             raise DryccException("there are no builds available for deploy")

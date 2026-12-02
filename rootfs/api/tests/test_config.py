@@ -242,6 +242,21 @@ class ConfigTest(DryccTransactionTestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(len(response.data['values']), 1)
 
+    def test_replace_values_preserves_unreplaced_ptypes(self, mock_requests):
+        url = f"/v2/apps/{self.app.id}/config"
+        old_task_value = {"name": "TASK", "value": "old", "ptype": "task"}
+        response = self.client.post(url, {'values': [
+            {"name": "DEBUG", "value": "true", "group": "global"},
+            old_task_value,
+        ]})
+        self.assertEqual(response.status_code, 201, response.data)
+        new_global_value = {"name": "DEBUG", "value": "false", "group": "global"}
+
+        config = Config.replace_values(self.app, [new_global_value], self.user)
+
+        self.assertEqual(config.values, [old_task_value, new_global_value])
+        self.assertEqual(self.app.release_set.latest().config, config)
+
     def test_registry_set(self, mock_requests):
         app_id = self.create_app()
         # set an initial config value
@@ -352,6 +367,18 @@ class ConfigTest(DryccTransactionTestCase):
         url = '/v2/apps/{}/config'.format(app_id)
         response = self.client.get(url)
         self.assertEqual(response.data['values_refs'], {"task": ["mytask2"]}, response.data)
+
+    def test_remove_values_refs_preserves_other_groups(self, mock_requests):
+        url = f"/v2/apps/{self.app.id}/config"
+        response = self.client.post(
+            url, {'values_refs': {"task": ["mytask1", "mytask2"], "web": ["public"]}})
+        self.assertEqual(response.status_code, 201, response.data)
+
+        config = Config.remove_values_refs(
+            self.app, {"task": ["mytask1"], "web": ["public"]}, self.user)
+
+        self.assertEqual(config.values_refs, {"task": ["mytask2"]})
+        self.assertEqual(self.app.release_set.latest().config, config)
 
     def test_response_data(self, mock_requests):
         """Test that the serialized response contains only relevant data."""
@@ -496,6 +523,35 @@ class ConfigTest(DryccTransactionTestCase):
                              'group': 'global'}]})
         self.assertEqual(response.status_code, 503, response.data)
         self.assertEqual(self.app.config_set.count(), config_count)
+
+    def test_config_replacement_publish_service_unavailable(self, mock_requests):
+        config_count = self.app.config_set.count()
+        with mock.patch('api.models.release.Release.new',
+                        side_effect=ServiceUnavailable('publish unavailable')):
+            response = self.client.post(
+                f'/v2/apps/{self.app.id}/config?merge=false',
+                {'values': [{'name': 'NEW_URL', 'value': 'http://localhost:8080/',
+                             'group': 'global'}]})
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertEqual(self.app.config_set.count(), config_count)
+
+    def test_values_refs_delete_publish_service_unavailable(self, mock_requests):
+        response = self.client.post(
+            f'/v2/apps/{self.app.id}/config',
+            {'values_refs': {'task': ['mytask1', 'mytask2']}})
+        self.assertEqual(response.status_code, 201, response.data)
+        config_count = self.app.config_set.count()
+
+        with mock.patch('api.models.release.Release.new',
+                        side_effect=ServiceUnavailable('publish unavailable')):
+            response = self.client.delete(
+                f'/v2/apps/{self.app.id}/config',
+                {'values_refs': {'task': ['mytask1']}})
+
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertEqual(self.app.config_set.count(), config_count)
+        self.assertCountEqual(
+            self.app.config_set.latest().values_refs['task'], ['mytask1', 'mytask2'])
 
     def test_config_deploy_failure(self, mock_requests):
         """
