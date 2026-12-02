@@ -201,6 +201,8 @@ def service_changed_handle(
 @receiver(signal=[post_save, post_delete], sender=Domain)
 def domain_changed_handle(
         sender, instance: Domain, created=False, update_fields=None, **kwargs):
+    for tls in instance.app.tls_set.all():
+        tls.refresh_certificate_to_k8s()
     for gateway in instance.app.gateway_set.all():
         if gateway.change_default_tls():
             gateway.save()

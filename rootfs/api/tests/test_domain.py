@@ -8,8 +8,10 @@ from unittest import mock
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 
+from api.models.app import App
 from api.models.base import PTYPE_WEB
 from api.models.domain import Domain
+from api.models.gateway import Gateway
 from api.tests import DryccTestCase
 
 import idna
@@ -235,6 +237,40 @@ class DomainTest(DryccTestCase):
             # verify only app domain is left
             expected = [data['domain'] for data in response.data['results']]
             self.assertEqual([], expected, msg)
+
+    def test_domain_changes_refresh_auto_certificate(self):
+        app = App.objects.get(id=self.app_id)
+        Gateway.objects.create(
+            app=app,
+            name=self.app_id,
+            ports=[{'port': 80, 'protocol': 'HTTP'}],
+        )
+        url = f'/v2/apps/{self.app_id}/domains'
+        response = self.client.post(
+            url, {'domain': 'first.example.com', 'ptype': PTYPE_WEB})
+        self.assertEqual(response.status_code, 201, response.data)
+
+        response = self.client.post(
+            f'/v2/apps/{self.app_id}/tls', {'certs_auto_enabled': True})
+        self.assertEqual(response.status_code, 201, response.data)
+        gateway = Gateway.objects.get(app=app, name=self.app_id)
+        self.assertIn({'port': 443, 'protocol': 'HTTPS'}, gateway.ports)
+
+        response = self.client.post(
+            url, {'domain': 'second.example.com', 'ptype': PTYPE_WEB})
+        self.assertEqual(response.status_code, 201, response.data)
+        certificate = app.scheduler.certificate.get(
+            self.app_id, f'{self.app_id}-auto-tls').json()
+        self.assertEqual(
+            certificate['spec']['dnsNames'],
+            ['first.example.com', 'second.example.com'],
+        )
+
+        response = self.client.delete(f'{url}/first.example.com')
+        self.assertEqual(response.status_code, 204, response.data)
+        certificate = app.scheduler.certificate.get(
+            self.app_id, f'{self.app_id}-auto-tls').json()
+        self.assertEqual(certificate['spec']['dnsNames'], ['second.example.com'])
 
     def test_delete_domain_does_not_exist(self):
         """Remove a domain that does not exist"""
