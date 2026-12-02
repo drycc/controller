@@ -14,7 +14,9 @@ from api.models.build import Build
 from api.models.release import Release
 from api.models.volume import Volume
 from api.settings.celery import app as celery_app
-from api.tasks import delete_pod, mount_app, restart_app, run_pipeline, scale_app
+from api.tasks import (
+    delete_pod, dispatch_alert_message, mount_app, restart_app, run_pipeline, scale_app,
+)
 from api.tests import adapter, DryccTransactionTestCase
 from api.utils import DeployLock
 from scheduler import KubeException, KubeHTTPException
@@ -29,6 +31,21 @@ class CeleryConfigTest(SimpleTestCase):
         self.assertEqual(celery_app.conf.accept_content, {'json'})
         self.assertEqual(celery_app.conf.result_accept_content, {'json'})
         self.assertEqual(celery_app.conf.result_serializer, 'json')
+
+    def test_transient_task_retry_backoff(self):
+        tasks = (scale_app, restart_app, delete_pod, mount_app, dispatch_alert_message)
+        for task in tasks:
+            with self.subTest(task=task.name):
+                self.assertEqual(getattr(task, 'retry_backoff', None), 2)
+                self.assertEqual(getattr(task, 'retry_backoff_max', None), 60)
+                self.assertIs(getattr(task, 'retry_jitter', None), True)
+
+    def test_delete_pod_uses_high_priority_queue(self):
+        self.assertEqual(celery_app.conf.task_routes.get('api.tasks.delete_pod'), {
+            'queue': 'controller.high',
+            'exchange': 'controller.priority',
+            'routing_key': 'controller.priority.high',
+        })
 
 
 @requests_mock.Mocker(real_http=True, adapter=adapter)

@@ -47,6 +47,10 @@ app.conf.update(
             'queue': 'controller.high',
             'exchange': 'controller.priority', 'routing_key': 'controller.priority.high',
         },
+        'api.tasks.delete_pod': {
+            'queue': 'controller.high',
+            'exchange': 'controller.priority', 'routing_key': 'controller.priority.high',
+        },
         'api.tasks.run_pipeline': {
             'queue': 'controller.high',
             'exchange': 'controller.priority', 'routing_key': 'controller.priority.high',

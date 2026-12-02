@@ -47,6 +47,9 @@ def send_app_log(app_id, msg, level=logging.INFO):
 
 @shared_task(
     autoretry_for=(ServiceUnavailable, ),
+    retry_backoff=2,
+    retry_jitter=True,
+    retry_backoff_max=60,
     retry_kwargs={'max_retries': 3}
 )
 def scale_app(app_id: str, user_id: int, structure: dict):
@@ -87,7 +90,9 @@ def run_pipeline(release_id: str, ptypes: list | None, force_deploy: bool = Fals
 
 @shared_task(
     autoretry_for=(ServiceUnavailable, ),
+    retry_backoff=2,
     retry_jitter=True,
+    retry_backoff_max=60,
     retry_kwargs={'max_retries': 3}
 )
 def restart_app(app_id: str, ptype: str):
@@ -109,7 +114,9 @@ def restart_app(app_id: str, ptype: str):
 
 @shared_task(
     autoretry_for=(ServiceUnavailable, ),
+    retry_backoff=2,
     retry_jitter=True,
+    retry_backoff_max=60,
     retry_kwargs={'max_retries': 3}
 )
 def delete_pod(app_id: str, pod_name: str):
@@ -131,7 +138,9 @@ def delete_pod(app_id: str, pod_name: str):
 
 @shared_task(
     autoretry_for=(ServiceUnavailable, ),
+    retry_backoff=2,
     retry_jitter=True,
+    retry_backoff_max=60,
     retry_kwargs={'max_retries': 3}
 )
 def mount_app(app_id: str, user_id: int, volume_id: str, path: dict):
@@ -169,6 +178,9 @@ def mount_app(app_id: str, user_id: int, volume_id: str, path: dict):
 
 @shared_task(
     autoretry_for=(ServiceUnavailable, ),
+    retry_backoff=2,
+    retry_jitter=True,
+    retry_backoff_max=60,
     retry_kwargs={'max_retries': 3}
 )
 def dispatch_alert_message(username: str, message: dict):
