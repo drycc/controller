@@ -510,6 +510,22 @@ class AppTest(DryccTestCase):
         )
         self.assertEqual(response.status_code, 403, response.data)
 
+    def test_transfer_api_requires_target_workspace_admin(self, mock_requests):
+        for role, expected_status in [(None, 404), ('member', 403), ('viewer', 403)]:
+            with self.subTest(role=role):
+                app_id = self.create_app(name=f'appxfer{role or "none"}')
+                destination = Workspace.objects.create(
+                    id=f'wsxfer{role or "none"}', email='destination@example.com')
+                if role:
+                    WorkspaceMember.objects.create(
+                        user=self.user, workspace=destination, role=role)
+
+                response = self.client.patch(
+                    f'/v2/apps/{app_id}', {'workspace': destination.id})
+
+                self.assertEqual(response.status_code, expected_status, response.data)
+                self.assertEqual(App.objects.get(id=app_id).workspace.id, self.workspace_id)
+
     def test_transfer_api_target_workspace_not_found(self, mock_requests):
         app_id = self.create_app(name='appxfer404')
         response = self.client.patch(

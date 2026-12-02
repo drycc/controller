@@ -165,6 +165,11 @@ class LifecycleMixin(AppBaseMixin):
         except TLS.DoesNotExist:
             TLS.objects.create(app=self)
 
+    def transfer_to(self, workspace):
+        """Move the app to another workspace and reprovision its managed resources."""
+        self.workspace = workspace
+        self.save()
+
     def restart(self, **kwargs):
         """Restart deployments with the kubectl rollout api."""
         deployments = []

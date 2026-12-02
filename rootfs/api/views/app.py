@@ -141,8 +141,13 @@ class AppViewSet(BaseAppViewSet):
         workspace = request.data.get('workspace', '')
         if not workspace:
             raise ValidationError("workspace is required")
-        app.workspace = get_object_or_404(models.workspace.Workspace, id=workspace)
-        app.save()
+        workspace = get_object_or_404(
+            models.workspace.Workspace.objects.filter(workspacemember__user=request.user),
+            id=workspace,
+        )
+        if not workspace.has_member(request.user, role='admin'):
+            raise PermissionDenied("you must be an admin of the target workspace")
+        app.transfer_to(workspace)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @transaction.atomic
