@@ -9,9 +9,11 @@ import aiohttp
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from channels.exceptions import DenyConnection
+from kubernetes.client import Configuration
 
 from api.models.app import App
 from api.models.volume import Volume
@@ -212,15 +214,38 @@ class BaseK8sConsumerTest(ConsumerTestCase):
         # Mock the token file reading and Kubernetes API client
         with patch('builtins.open', mock.mock_open(read_data='mock-token')):
             with patch('api.consumers.Configuration') as mock_config:
-                with patch('api.consumers.core_v1_api.CoreV1Api') as mock_api:
-                    mock_config_instance = MagicMock()
-                    mock_config.return_value = mock_config_instance
+                with patch('api.consumers.ApiClient') as mock_api_client:
+                    with patch('api.consumers.core_v1_api.CoreV1Api') as mock_api:
+                        mock_config_instance = MagicMock()
+                        mock_config.return_value = mock_config_instance
 
-                    consumer.kubernetes
+                        consumer.kubernetes
 
-                    # Verify configuration was called
-                    mock_config.assert_called_once()
-                    mock_api.assert_called_once()
+                        # Verify configuration was called
+                        mock_config.assert_called_once()
+                        mock_api_client.assert_called_once_with(
+                            configuration=mock_config_instance)
+                        mock_api.assert_called_once_with(mock_api_client.return_value)
+
+    def test_kubernetes_property_does_not_replace_default_configuration(self, mock_requests):
+        default_configuration = Configuration(host='http://process-default.example.com')
+        with patch.object(Configuration, '_default', default_configuration):
+            with patch('builtins.open', mock.mock_open(read_data='mock-token')):
+                first = BaseK8sConsumer().kubernetes
+                second = BaseK8sConsumer().kubernetes
+
+            self.assertIs(Configuration._default, default_configuration)
+        self.assertIsNot(first.api_client.configuration, second.api_client.configuration)
+        for api in (first, second):
+            configuration = api.api_client.configuration
+            self.assertIsNot(configuration, default_configuration)
+            self.assertEqual(configuration.host, settings.SCHEDULER_URL)
+            self.assertEqual(configuration.api_key, {'authorization': 'Bearer mock-token'})
+            self.assertEqual(configuration.verify_ssl, settings.K8S_API_VERIFY_TLS)
+            if settings.K8S_API_VERIFY_TLS:
+                self.assertEqual(
+                    configuration.ssl_ca_cert,
+                    '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt')
 
 
 @requests_mock.Mocker(real_http=True, adapter=adapter)

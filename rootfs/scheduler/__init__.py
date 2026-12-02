@@ -19,10 +19,16 @@ from scheduler.exceptions import KubeException, KubeHTTPException
 logger = logging.getLogger(__name__)
 
 
-def _create_k8s_session(k8s_api_verify_tls):
-    """Create a new requests.Session configured for the Kubernetes API."""
+def get_serviceaccount_credentials():
+    """Load the token and CA certificate path for the in-cluster Kubernetes API."""
     with open('/var/run/secrets/kubernetes.io/serviceaccount/token') as token_file:
         token = token_file.read().strip("\r\n\t")
+    return token, '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt'
+
+
+def _create_k8s_session(k8s_api_verify_tls):
+    """Create a new requests.Session configured for the Kubernetes API."""
+    token, ca_cert = get_serviceaccount_credentials()
     session = requests.Session()
     session.headers = {
         'Authorization': 'Bearer ' + token,
@@ -30,7 +36,7 @@ def _create_k8s_session(k8s_api_verify_tls):
         'User-Agent': user_agent('Drycc Controller', drycc_version)
     }
     if k8s_api_verify_tls:
-        session.verify = '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt'
+        session.verify = ca_cert
     else:
         session.verify = False
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
