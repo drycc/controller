@@ -1,0 +1,35 @@
+from django.conf import settings
+from django.core.cache import cache
+from django.test import TestCase
+
+from scheduler import KubeHTTPClient
+from scheduler.mock import MockSchedulerClient
+
+
+class ClientResourceIsolationTest(TestCase):
+    def assert_resource_instances_are_isolated(self, client_class):
+        first_metadata = {
+            'labels': {'drycc.cc/app': 'first', 'drycc.cc/workspace': 'first-workspace'}
+        }
+        second_metadata = {
+            'labels': {'drycc.cc/app': 'second', 'drycc.cc/workspace': 'second-workspace'}
+        }
+        first = client_class(settings.SCHEDULER_URL, metadata=first_metadata)
+        second = client_class(settings.SCHEDULER_URL, metadata=second_metadata)
+
+        for client, metadata in (
+                (first, first_metadata), (second, second_metadata),
+                (first, first_metadata), (second, second_metadata)):
+            for resource_name in ('deployment', 'pod', 'service'):
+                app = metadata['labels']['drycc.cc/app']
+                with self.subTest(app=app, resource=resource_name):
+                    resource = getattr(client, resource_name)
+                    self.assertIs(resource.client, client)
+                    self.assertIs(resource.metadata, metadata)
+
+    def test_kube_http_client_resources_are_isolated(self):
+        self.assert_resource_instances_are_isolated(KubeHTTPClient)
+
+    def test_mock_scheduler_client_resources_are_isolated(self):
+        self.addCleanup(cache.clear)
+        self.assert_resource_instances_are_isolated(MockSchedulerClient)

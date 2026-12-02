@@ -1,5 +1,4 @@
 import copy
-from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 import json
 import random
@@ -1107,24 +1106,8 @@ def session():
 
 class MockSchedulerClient(KubeHTTPClient):
     def __init__(self, url, k8s_api_verify_tls=True, metadata=None):
-        self.url = url
-        self.k8s_api_verify_tls = k8s_api_verify_tls
+        super().__init__(url, k8s_api_verify_tls, metadata)
         self._session = session()
-        self.metadata = {} if metadata is None else metadata
-
-        from scheduler.resources import Resource
-        KubeHTTPClient.resource_mapping = OrderedDict()
-        for res in Resource:
-            name = str(res.__name__).lower()
-            component = name + 's'
-            if component in self.resource_mapping:
-                continue
-            self.resource_mapping[component] = ''
-            resource_instance = res(self)
-            self.resource_mapping[component] = resource_instance
-            self.resource_mapping[name] = component
-            if res.short_name is not None:
-                self.resource_mapping[str(res.short_name).lower()] = component
 
         # Final injection pass for any resources
         self._inject_session_to_resources()

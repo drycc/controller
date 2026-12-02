@@ -51,7 +51,7 @@ class KubeHTTPClient(object):
 
         # map the various k8s Resources to an internal property
         from scheduler.resources import Resource  # lazy load
-        KubeHTTPClient.resource_mapping = OrderedDict()
+        self.resource_mapping = OrderedDict()
         for res in Resource:
             name = str(res.__name__).lower()  # singular
             component = name + 's'  # make plural
