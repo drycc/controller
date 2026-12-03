@@ -167,7 +167,10 @@ class Volume(UuidAuditedModel):
                 logger.exception('Volume compensation failed for %s', volume_pk)
             raise
         if created:
-            volume._emit_create_usage()
+            try:
+                volume._emit_create_usage()
+            except Exception:
+                logger.exception('Usage enrollment failed for Volume %s', volume_pk)
 
     def save_to_k8s(self):
         if self.type in settings.DRYCC_VOLUME_TEMPLATE:

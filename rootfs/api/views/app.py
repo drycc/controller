@@ -182,7 +182,6 @@ class ConfigViewSet(ReleasableViewSet):
     model = models.config.Config
     serializer_class = serializers.ConfigSerializer
 
-    @transaction.atomic
     def create(self, request, **kwargs):
         if self.request.query_params.get('merge', 'true').lower() == 'true':
             return super().create(request, **kwargs)
@@ -193,10 +192,10 @@ class ConfigViewSet(ReleasableViewSet):
         return Response(data, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_create(self, serializer):
-        config = serializer.save(app=self.app)
+        config = self.model(app=self.app, **serializer.validated_data)
         config.publish(self.request.user)
+        serializer.instance = config
 
-    @transaction.atomic
     def destroy(self, request, **kwargs):
         values_refs = self.get_serializer().validate_values_refs(
             request.data.get('values_refs', {}))

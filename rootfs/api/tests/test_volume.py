@@ -9,7 +9,8 @@ from unittest import mock
 import requests_mock
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.db import transaction
+from django.core.management import call_command
+from django.db import IntegrityError, transaction
 
 from api.exceptions import DryccException, ServiceUnavailable
 from api.models.app import App
@@ -187,6 +188,50 @@ class VolumeTest(DryccTransactionTestCase):
             Volume.objects.create(app=app, name='myvolume', size='500G')
 
         provision.assert_called_once()
+
+    def test_usage_enrollment_failure_is_logged_and_periodically_reconciled(
+            self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        with (
+            self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'),
+            mock.patch('api.clients.PassportAPI.headers',
+                       new_callable=mock.PropertyMock, return_value={}),
+            mock.patch('api.models.volume.enqueue_usage',
+                       side_effect=IntegrityError('usage database unavailable')) as enroll,
+            mock.patch('api.models.volume.logger.exception') as log_error,
+        ):
+            volume = Volume.objects.create(app=app, name='data', size='1G')
+
+        enroll.assert_called_once()
+        log_error.assert_called_once()
+        self.assertIn('Usage enrollment failed for Volume', log_error.call_args.args[0])
+        self.assertTrue(Volume.objects.filter(pk=volume.pk).exists())
+        self.assertEqual(UsageOutbox.objects.count(), 0)
+
+        item = {
+            'metric': {
+                'namespace': self.app_id,
+                'persistentvolumeclaim': 'data',
+                'storageclass': 'csi',
+            },
+            'value': [1700000000, '1073741824'],
+        }
+        module = 'api.management.commands.upload_volume_usage'
+        with (
+            self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'),
+            mock.patch('api.clients.PassportAPI.headers',
+                       new_callable=mock.PropertyMock, return_value={}),
+            mock.patch.object(App.objects, 'all', return_value=[app]),
+            mock.patch(f'{module}.monitor.query_volume_usage',
+                       new=mock.AsyncMock(return_value=[item])),
+            mock.patch('api.tasks.send_usage.delay'),
+        ):
+            call_command('upload_volume_usage')
+
+        row = UsageOutbox.objects.get()
+        self.assertEqual(row.payload['type'], 'volume')
+        self.assertEqual(row.payload['usage'], 1073741824.0)
+        self.assertEqual(row.payload['kwargs'], {'persistentvolumeclaim': 'data'})
 
     def test_failed_manager_enabled_create_deletes_row_and_defers_usage(self, mock_requests):
         url = f'/v2/apps/{self.app_id}/volumes'

@@ -1,6 +1,7 @@
 import logging
+from contextlib import nullcontext
 from functools import partial
-from django.db import models
+from django.db import models, transaction
 from django.contrib.auth import get_user_model
 from scheduler.datautils import dict_diff
 from api.exceptions import DryccException, UnprocessableEntity
@@ -63,8 +64,7 @@ class Config(UuidAuditedModel):
             replace_ptypes = {v['ptype'] for v in config.values if 'ptype' in v}
             replace_groups = {v['group'] for v in config.values if 'group' in v}
             config.merge_field("values", old_config, replace_ptypes, replace_groups)
-        config.save(ignore_update_fields=["values"])
-        config.publish(user)
+        config.publish(user, ignore_update_fields=["values"])
         return config
 
     @classmethod
@@ -80,20 +80,27 @@ class Config(UuidAuditedModel):
                         config.values_refs[ptype] = [group]
                     elif group not in config.values_refs[ptype]:
                         config.values_refs[ptype].append(group)
-        config.save(ignore_update_fields=["values_refs"])
-        config.publish(user)
+        config.publish(user, ignore_update_fields=["values_refs"])
         return config
 
-    def publish(self, user):
+    def publish(self, user, ignore_update_fields=None):
         latest_release = Release.latest(self.app)
-        try:
-            build = latest_release.build.merge(self) if latest_release.build else None
-            release = latest_release.new(user, config=self, build=build)
-            if release.build and self.app.appsettings_set.latest().autodeploy:
-                release.deploy(release.ptypes, False)
-        except Exception:
-            self.delete()
-            raise
+        self._merge_previous(ignore_update_fields)
+        build = latest_release.build.merge(self) if latest_release.build else None
+        release = Release(
+            app=self.app, config=self, build=build,
+            version=latest_release.version + 1)
+        deploying = release.build and self.app.appsettings_set.latest().autodeploy
+        lock_context = (
+            release.pipeline_lock(release.ptypes, False) if deploying else nullcontext())
+        with lock_context as pipeline_lock:
+            with transaction.atomic():
+                super(Config, self).save()
+                if build is not None and build._state.adding:
+                    build.save()
+                release = latest_release.new(user, config=self, build=build)
+                if pipeline_lock is not None:
+                    release.deploy(release.ptypes, False, pipeline_lock)
 
     def envs(self, ptype):
         envs = {}
@@ -161,6 +168,10 @@ class Config(UuidAuditedModel):
 
     def save(self, ignore_update_fields=None, *args, **kwargs):
         """merge the old config with the new"""
+        self._merge_previous(ignore_update_fields)
+        return super(Config, self).save(*args, **kwargs)
+
+    def _merge_previous(self, ignore_update_fields=None):
         try:
             # Get config from the latest available release
             latest_releases = Release.latest(self.app)
@@ -175,7 +186,6 @@ class Config(UuidAuditedModel):
                     self.merge_field(field, previous_config)
         except Config.DoesNotExist:
             self._update_tags(previous_config={'tags': {}})
-        return super(Config, self).save(*args, **kwargs)
 
     def merge_field(self, field, old_config, *args, **kwargs):
         getattr(

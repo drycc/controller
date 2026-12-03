@@ -103,7 +103,9 @@ controller/
   fields to their pre-save values with a targeted `QuerySet.update()` so the same request can retry.
   Delete unprovisioned new rows when creation fails, and enroll create Usage only after successful
   provisioning. Log compensation failures without replacing the original provisioning error.
-  Certificate Secret deletion rechecks committed Domain references using the captured certificate
+  Usage enrollment failures after successful provisioning are logged without failing creation;
+  the periodic full-upload commands enroll the missed usage on their next run. Certificate Secret
+  deletion rechecks committed Domain references using the captured certificate
   primary key. Usage outbox delivery uses `transaction.on_commit(..., robust=True)` so broker
   failures do not prevent later provisioning callbacks; the recovery command retries delivery.
 - App-scoped model `log()` methods delegate to `api.utils.log_app_message` with their module
@@ -297,9 +299,10 @@ See `AppViewSet.list()` for the reference pattern.
 
 ### Transactional Config Writes
 
-- `ConfigViewSet` create, replacement, and values-ref removal wrap Config persistence, release
-  publication, and Usage outbox enrollment in one `transaction.atomic()` block. A failed publish
-  rolls back both the Config and its outbox rows, and discards their commit callbacks.
+- `Config.publish()` wraps Config persistence, release publication, and Usage outbox enrollment in
+  one `transaction.atomic()` block for create, replacement, and values-ref removal. Its
+  `Release.pipeline_lock()` context is entered before that block. A failed publish rolls back both
+  the Config and its outbox rows, and discards their commit callbacks.
 
 ### NO Service Classes
 
@@ -573,12 +576,14 @@ Resources are auto-registered and accessible via `scheduler_client.<plural_name>
   task execution; transaction test cases and autocommit requests need no adapter.
 - Scope reloaded child objects to their reloaded parent, for example
   `Volume.objects.get(pk=volume_id, app=app)`.
-- `Release.deploy()` acquires `DeployLock` inside its atomic transaction, using the pipeline hard
-  time limit as the lock TTL, so a conflict rolls back Config, Release, and Usage before commit.
-  Its exception path releases an acquired lock; post-commit callbacks only dispatch Celery and
-  release on dispatch failure. Dispatches include both Release and App primary keys plus the owner
-  token. A worker whose Release disappeared releases its owned ptypes; legacy messages without an
-  App primary key remain terminal and leave any unknown lock to its normal TTL.
+- `Release.pipeline_lock()` acquires `DeployLock` before the caller's atomic transaction, using the
+  pipeline hard time limit as the lock TTL, and releases owned ptypes if that outer transaction
+  rolls back. Config publication, Build release creation, selected deploys, and rollback enter this
+  context around their full transaction so conflicts precede persisted changes. `Release.deploy()`
+  persists `deployed_ptypes` and registers only Celery dispatch with `on_commit`; dispatch failure
+  also releases the lock. Dispatches include both Release and App primary keys plus the owner token.
+  A worker whose Release disappeared releases its owned ptypes; legacy messages without an App
+  primary key remain terminal and leave any unknown lock to its normal TTL.
 - Pipeline workers release only ptypes held by their owner token. Per-ptype owner sets preserve
   later holders after TTL expiry and support overlapping force deploys; `CacheLock` continues to
   use compare-and-delete for the short inner mutation lock. Local-cache releases do not rewrite

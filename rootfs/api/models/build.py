@@ -1,8 +1,9 @@
 import logging
 import re
+from contextlib import nullcontext
 from copy import deepcopy
 from collections import defaultdict
-from django.db import models
+from django.db import models, transaction
 from django.contrib.auth import get_user_model
 from api.exceptions import DryccException
 from .base import UuidAuditedModel, PTYPE_WEB
@@ -78,7 +79,7 @@ class Build(UuidAuditedModel):
             for pipeline in dryccfile['pipeline'].values():
                 pipeline['env'] = ptype_env[pipeline['ptype']]
                 pipeline['config'] = config.values_refs.get(pipeline['ptype'], [])
-            return Build.objects.create(
+            return Build(
                 app=self.app, image=self.image, stack=self.stack, sha=self.sha,
                 procfile=self.procfile, dryccfile=dryccfile, dockerfile=self.dockerfile,
             )
@@ -113,13 +114,20 @@ class Build(UuidAuditedModel):
     def create_release(self, user, *args, **kwargs):
         latest_release = Release.latest(self.app)
         try:
-            new_release = latest_release.new(
-                user,
-                build=self,
-                config=self._get_or_create_config(),
-            )
-            if self.app.appsettings_set.latest().autodeploy:
-                new_release.deploy(force_deploy=False)
+            config = self._get_or_create_config()
+            release = Release(
+                app=self.app, config=config, build=self,
+                version=latest_release.version + 1)
+            deploying = self.app.appsettings_set.latest().autodeploy
+            lock_context = release.pipeline_lock(None, False) if deploying else nullcontext()
+            with lock_context as pipeline_lock:
+                with transaction.atomic():
+                    if config._state.adding:
+                        super(Config, config).save()
+                    new_release = latest_release.new(user, build=self, config=config)
+                    if pipeline_lock is not None:
+                        new_release.deploy(
+                            force_deploy=False, pipeline_lock=pipeline_lock)
             return new_release
         except Exception as e:
             # check if the exception is during create or publish
@@ -165,5 +173,5 @@ class Build(UuidAuditedModel):
                     else:
                         values_ref[pipeline['ptype']].append(config_ref)
         config = Config(app=self.app, values=values, values_refs=values_ref)
-        config.save(ignore_update_fields=["values", "values_refs"])
+        config._merge_previous(ignore_update_fields=["values", "values_refs"])
         return config

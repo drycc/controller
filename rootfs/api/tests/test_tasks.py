@@ -408,6 +408,19 @@ class TaskTest(DryccTransactionTestCase):
         pipeline_delay.assert_not_called()
         self.assertEqual(DeployLock(self.app.pk).locked(['web']), [])
 
+    def test_release_deploy_outer_rollback_releases_deploy_lock(self, mock_requests):
+        release = self.create_deployable_release()
+        with mock.patch('api.models.release.run_pipeline.delay') as pipeline_delay:
+            with self.assertRaisesRegex(RuntimeError, 'roll back deploy'):
+                with release.pipeline_lock({'web'}, True) as pipeline_lock:
+                    with transaction.atomic():
+                        release.deploy(
+                            ptypes={'web'}, force_deploy=True, pipeline_lock=pipeline_lock)
+                        raise RuntimeError('roll back deploy')
+
+        pipeline_delay.assert_not_called()
+        self.assertEqual(DeployLock(self.app.pk).locked(['web']), [])
+
     def test_release_deploy_scheduling_failure_releases_deploy_lock(self, mock_requests):
         release = self.create_deployable_release()
         with mock.patch('api.models.release.run_pipeline.delay',
