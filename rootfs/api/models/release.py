@@ -190,42 +190,60 @@ class Release(UuidAuditedModel):
                 raise DryccException(f"process type {','.join(invalid_ptypes)} is not exists")
         return self.deploy(ptypes, force_deploy)
 
-    def deploy(self, ptypes=None, force_deploy=False):
+    def _prepare_deploy(self, ptypes, force_deploy):
         if not self.build:
             raise DryccException("there are no builds available for deploy")
         ptypes = set(ptypes).intersection(self.ptypes) if ptypes else self.ptypes
         if not ptypes:
             raise DryccException(
                 f'skip deploy, ptypes are not within the optional range: {self.ptypes}')
-        # change deployed_ptypes lock
         msg = 'there is an executing pipeline, please wait or force deploy'
         lock = self.app.lock()
         try:
             if lock.acquire() or force_deploy:
                 deployed_ptypes = list(set(self.deployed_ptypes).union(ptypes))
                 if deployed_ptypes:
-                    type(self).objects.filter(pk=self.pk).update(deployed_ptypes=deployed_ptypes)
+                    type(self).objects.filter(pk=self.pk).update(
+                        deployed_ptypes=deployed_ptypes)
             else:
                 raise DryccException(msg)
         finally:
             lock.release()
-        # diff ptypes
         if not force_deploy and self.app.appsettings_set.latest().autodeploy:
             ptypes = self.diff_ptypes(ptypes)
-        # Acquire the pipeline lock only after the release transaction commits.
-        ptypes = list(ptypes) if ptypes is not None else None
+        return list(ptypes) if ptypes is not None else None
 
+    def _acquire_pipeline_lock(self, ptypes, force_deploy):
+        lock = DeployLock(self.app.pk)
+        if not lock.acquire(ptypes, force=force_deploy, ttl=run_pipeline.time_limit):
+            msg = 'there is an executing pipeline, please wait or force deploy'
+            raise DryccException(f"{msg}: {lock.locked(ptypes)}")
+        return lock
+
+    def _schedule_pipeline(self, lock, ptypes, force_deploy):
         def schedule_pipeline():
-            lock = DeployLock(self.app.pk)
-            if not lock.acquire(ptypes, force=force_deploy, ttl=run_pipeline.time_limit):
-                raise DryccException(f"{msg}: {lock.locked(ptypes)}")
             try:
-                run_pipeline.delay(str(self.pk), ptypes, force_deploy, lock.owner)
+                run_pipeline.delay(
+                    str(self.pk), ptypes, force_deploy, lock.owner, str(self.app.pk))
             except Exception:
                 lock.release(ptypes)
                 raise
 
         transaction.on_commit(schedule_pipeline)
+
+    def deploy(self, ptypes=None, force_deploy=False):
+        pipeline_lock = None
+        try:
+            with transaction.atomic():
+                ptypes = self._prepare_deploy(ptypes, force_deploy)
+                # Conflicts abort the Config/Release transaction. Only broker dispatch is
+                # deferred until commit; the worker receives the token it owns.
+                pipeline_lock = self._acquire_pipeline_lock(ptypes, force_deploy)
+                self._schedule_pipeline(pipeline_lock, ptypes, force_deploy)
+        except Exception:
+            if pipeline_lock is not None:
+                pipeline_lock.release(ptypes)
+            raise
 
     @classmethod
     def latest(cls, app, state=None, exclude_pk=None):

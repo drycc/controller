@@ -11,6 +11,7 @@ from celery import shared_task
 
 from api import utils, clients
 from api.exceptions import ServiceUnavailable
+from api.locks import DeployLock
 User = get_user_model()
 logger = logging.getLogger(__name__)
 
@@ -49,13 +50,16 @@ def scale_app(app_id: str, user_id: int, structure: dict):
 @shared_task
 def run_pipeline(
         release_id: str, ptypes: list | None, force_deploy: bool = False,
-        lock_token: str | None = None):
+        lock_token: str | None = None, app_id: str | None = None):
     from api.models.release import Release
 
     try:
         release = Release.objects.get(pk=release_id)
         release.app.pipeline(release, ptypes, force_deploy, lock_token=lock_token)
     except Release.DoesNotExist as e:
+        # Old in-flight messages have no App id; their locks retain the normal TTL.
+        if app_id is not None:
+            DeployLock(app_id, owner=lock_token).release(ptypes)
         logger.warning("run_pipeline: %s", e)
 
 

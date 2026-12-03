@@ -509,7 +509,6 @@ class DeployMixin(AppBaseMixin):
 
     def _build_deploy_tasks(self, deploys, release):
         tasks = []
-        lock = DeployLock(self.pk)
         for scale_type, kwargs in deploys.items():
             self.set_application_config(release, scale_type)
             tasks.append(
@@ -523,10 +522,7 @@ class DeployMixin(AppBaseMixin):
                         args=release.get_deploy_args(scale_type),
                         **kwargs,
                     ),
-                    lambda future, scale_type=scale_type: self.log(
-                        "deploy and unlock callback: "
-                        f"{[future.result(), lock.release([scale_type])]}"
-                    ),
+                    lambda future: self.log(f"deploy callback: {future.result()}"),
                 )
             )
         return tasks

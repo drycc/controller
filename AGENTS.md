@@ -564,12 +564,17 @@ Resources are auto-registered and accessible via `scheduler_client.<plural_name>
   task execution; transaction test cases and autocommit requests need no adapter.
 - Scope reloaded child objects to their reloaded parent, for example
   `Volume.objects.get(pk=volume_id, app=app)`.
-- `Release.deploy()` acquires `DeployLock` inside its post-commit scheduler callback, using the
-  pipeline hard time limit as the lock TTL. The callback passes its owner token to `run_pipeline`
-  and releases the lock if dispatch fails; a rolled-back transaction never acquires it.
+- `Release.deploy()` acquires `DeployLock` inside its atomic transaction, using the pipeline hard
+  time limit as the lock TTL, so a conflict rolls back Config, Release, and Usage before commit.
+  Its exception path releases an acquired lock; post-commit callbacks only dispatch Celery and
+  release on dispatch failure. Dispatches include both Release and App primary keys plus the owner
+  token. A worker whose Release disappeared releases its owned ptypes; legacy messages without an
+  App primary key remain terminal and leave any unknown lock to its normal TTL.
 - Pipeline workers release only ptypes held by their owner token. Per-ptype owner sets preserve
   later holders after TTL expiry and support overlapping force deploys; `CacheLock` continues to
-  use compare-and-delete for the short inner mutation lock.
+  use compare-and-delete for the short inner mutation lock. Local-cache releases do not rewrite
+  unchanged state and preserve the remaining TTL on partial releases. Deployment callbacks do not
+  perform additional non-owner unlocks; the pipeline's owner-aware finalizer releases the ptypes.
 
 ## Test Conventions
 

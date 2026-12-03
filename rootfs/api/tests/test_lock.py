@@ -135,6 +135,35 @@ class TestLock(DryccTestCase):
 
         self.assertEqual(second_lock.locked(["web"]), [])
 
+    def test_non_owner_release_preserves_ptype_expiry(self):
+        app_id = f"test_non_owner_expiry_{uuid.uuid4().hex}"
+        owner = DeployLock(app_id)
+        stranger = DeployLock(app_id)
+        self.assertTrue(owner.acquire(["web"], ttl=1))
+
+        stranger.release(["web"])
+
+        self.assertEqual(stranger.locked(["web"]), ["web"])
+        time.sleep(1.1)
+        successor = DeployLock(app_id)
+        self.assertTrue(successor.acquire(["web"], ttl=60))
+        successor.release(["web"])
+
+    def test_partial_force_release_preserves_remaining_expiry(self):
+        app_id = f"test_partial_force_expiry_{uuid.uuid4().hex}"
+        first_lock = DeployLock(app_id)
+        second_lock = DeployLock(app_id)
+        self.assertTrue(first_lock.acquire(["web"], ttl=1))
+        self.assertTrue(second_lock.acquire(["web"], force=True, ttl=1))
+
+        first_lock.release(["web"])
+
+        self.assertEqual(second_lock.locked(["web"]), ["web"])
+        time.sleep(1.1)
+        successor = DeployLock(app_id)
+        self.assertTrue(successor.acquire(["web"], ttl=60))
+        successor.release(["web"])
+
 
 @override_settings(CACHES=REDIS_CACHES)
 class TestRedisLock(DryccTestCase):

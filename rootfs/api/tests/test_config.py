@@ -20,6 +20,7 @@ from api.models.build import Build
 from api.models.release import Release
 from api.models.usage import UsageOutbox
 from api.exceptions import ServiceUnavailable
+from api.locks import DeployLock
 
 from api.tests import adapter, DryccTransactionTestCase
 import requests_mock
@@ -139,6 +140,54 @@ class ConfigTest(DryccTransactionTestCase):
         response = self.client.patch(url)
         self.assertEqual(response.status_code, 405, response.data)
         return config5
+
+    def test_deploy_lock_conflict_rolls_back_config_release_and_usage(self, mock_requests):
+        build = Build.objects.create(
+            app=self.app,
+            image='autotest/example',
+            stack='heroku-18',
+            sha='a' * 40,
+            procfile={'web': 'node server.js'},
+        )
+        Release.objects.create(
+            version=self.app.release_set.latest().version + 1,
+            app=self.app,
+            config=self.app.config_set.latest(),
+            build=build,
+        )
+        App.objects.filter(pk=self.app.pk).update(structure={'web': 1})
+        self.app.refresh_from_db()
+        lock = DeployLock(self.app.pk)
+        self.assertTrue(lock.acquire(['web'], ttl=60))
+        counts = (
+            Config.objects.filter(app=self.app).count(),
+            Release.objects.filter(app=self.app).count(),
+            UsageOutbox.objects.count(),
+        )
+
+        with (
+            self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'),
+            mock.patch('api.clients.PassportAPI.headers',
+                       new_callable=mock.PropertyMock, return_value={}),
+            mock.patch('api.models.release.run_pipeline.delay') as pipeline_delay,
+            mock.patch('api.clients.ManagerAPI.get_workspace_status',
+                       return_value=(True, None)),
+            mock.patch('api.clients.ManagerAPI.get_user_status', return_value=(True, None)),
+        ):
+            response = self.client.post(
+                f'/v2/apps/{self.app.id}/config',
+                {'values': [{'name': 'LOCKED', 'value': 'true', 'group': 'global'}]},
+            )
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(counts, (
+            Config.objects.filter(app=self.app).count(),
+            Release.objects.filter(app=self.app).count(),
+            UsageOutbox.objects.count(),
+        ))
+        self.assertEqual(lock.locked(['web']), ['web'])
+        pipeline_delay.assert_not_called()
+        lock.release(['web'])
 
     def test_config_group_merge_false(self, mock_requests):
         """

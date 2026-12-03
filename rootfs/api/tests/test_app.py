@@ -1005,7 +1005,7 @@ class AppTest(DryccTestCase):
         self.assertEqual(s['deploy_timeout'], 60)
         self.assertEqual(s['termination_grace_period_seconds'], 90)
 
-    def test_deploy_callbacks_release_each_ptype(self, mock_requests):
+    def test_deploy_callbacks_do_not_release_unowned_ptypes(self, mock_requests):
         app = App.objects.get(id=self.create_app())
         release = mock.Mock(version_name='v2')
         prev_release = mock.Mock(version_name='v1')
@@ -1026,10 +1026,7 @@ class AppTest(DryccTestCase):
                 False,
             )
 
-        self.assertCountEqual(
-            deploy_lock.return_value.release.call_args_list,
-            [mock.call(['web']), mock.call(['worker'])],
-        )
+        deploy_lock.assert_not_called()
 
     def test_deploy_rolls_back_after_all_tasks_finish(self, mock_requests):
         app = App.objects.get(id=self.create_app())

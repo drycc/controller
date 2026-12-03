@@ -277,6 +277,28 @@ class TaskTest(DryccTransactionTestCase):
         self.assertTrue(release.failed)
         self.assertEqual(DeployLock(self.app.pk).locked(['web']), [])
 
+    def test_missing_release_releases_owned_ptypes(self, mock_requests):
+        lock = DeployLock(self.app.pk)
+        self.assertTrue(lock.acquire(['web', 'worker']))
+
+        result = run_pipeline.apply(args=(
+            str(uuid.uuid4()), ['web'], False, lock.owner, str(self.app.pk)))
+
+        self.assert_task_succeeded(result)
+        self.assertEqual(lock.locked(['web', 'worker']), ['worker'])
+        self.assertTrue(DeployLock(self.app.pk).acquire(['web']))
+        lock.release(['worker'])
+
+    def test_missing_release_releases_tokenless_legacy_ptypes(self, mock_requests):
+        lock = DeployLock(self.app.pk, owner=None)
+        cache.set(lock.ptypes_key, ['web'], timeout=60)
+
+        result = run_pipeline.apply(args=(
+            str(uuid.uuid4()), ['web'], False, None, str(self.app.pk)))
+
+        self.assert_task_succeeded(result)
+        self.assertEqual(lock.locked(['web']), [])
+
     def test_missing_objects_are_terminal(self, mock_requests):
         missing_id = str(uuid.uuid4())
         cases = [
@@ -365,8 +387,9 @@ class TaskTest(DryccTransactionTestCase):
                 pipeline_delay.assert_not_called()
 
         pipeline_delay.assert_called_once()
-        release_id, ptypes, force_deploy, lock_token = pipeline_delay.call_args.args
+        release_id, ptypes, force_deploy, lock_token, app_id = pipeline_delay.call_args.args
         self.assertEqual(release_id, str(release.pk))
+        self.assertEqual(app_id, str(self.app.pk))
         self.assertIsInstance(ptypes, list)
         self.assertEqual(set(ptypes), {'web', 'worker'})
         self.assertIs(force_deploy, True)
@@ -374,13 +397,13 @@ class TaskTest(DryccTransactionTestCase):
         self.assertEqual(
             set(DeployLock(self.app.pk).locked(['web', 'worker'])), {'web', 'worker'})
 
-    def test_release_deploy_rollback_does_not_leave_deploy_lock(self, mock_requests):
+    def test_release_deploy_transaction_error_does_not_leave_deploy_lock(self, mock_requests):
         release = self.create_deployable_release()
         with mock.patch('api.models.release.run_pipeline.delay') as pipeline_delay:
-            with self.assertRaisesRegex(RuntimeError, 'roll back deploy'):
-                with transaction.atomic():
+            with mock.patch('api.models.release.transaction.on_commit',
+                            side_effect=RuntimeError('roll back deploy')):
+                with self.assertRaisesRegex(RuntimeError, 'roll back deploy'):
                     release.deploy(ptypes={'web'}, force_deploy=True)
-                    raise RuntimeError('roll back deploy')
 
         pipeline_delay.assert_not_called()
         self.assertEqual(DeployLock(self.app.pk).locked(['web']), [])

@@ -141,26 +141,36 @@ class DeployLock(CacheLock):
                 released.append(ptype)
         return released
 
+    @staticmethod
+    def _local_timeout(key):
+        expires = cache._expire_info.get(cache.make_key(key))
+        if expires is None:
+            return None
+        return max(0, expires - time.time())
+
     def _release_local_ptypes(self, ptypes):
         owners = cache.get(self.owners_key, {})
         released = []
+        changed = False
         for ptype in ptypes:
             ptype_owners = set(owners.get(ptype, []))
             if self.owner is None:
                 if any(owner is not None for owner in ptype_owners):
                     continue
-                owners.pop(ptype, None)
+                changed |= owners.pop(ptype, None) is not None
                 released.append(ptype)
                 continue
             if self.owner not in ptype_owners:
                 continue
+            changed = True
             ptype_owners.remove(self.owner)
             if ptype_owners:
                 owners[ptype] = ptype_owners
             else:
                 owners.pop(ptype, None)
                 released.append(ptype)
-        cache.set(self.owners_key, owners)
+        if changed:
+            cache.set(self.owners_key, owners, timeout=self._local_timeout(self.owners_key))
         return released
 
     def release(self, ptypes):
@@ -175,10 +185,12 @@ class DeployLock(CacheLock):
             else:
                 released = self._release_local_ptypes(ptypes)
             value = cache.get(self.ptypes_key, [])
-            if value:
-                for ptype in released:
-                    if ptype in value:
-                        value.remove(ptype)
-                cache.set(self.ptypes_key, value)
+            if value and any(ptype in value for ptype in released):
+                value = [ptype for ptype in value if ptype not in released]
+                if redis_cache is not None:
+                    cache.set(self.ptypes_key, value)
+                else:
+                    cache.set(
+                        self.ptypes_key, value, timeout=self._local_timeout(self.ptypes_key))
         finally:
             super(DeployLock, self).release()
