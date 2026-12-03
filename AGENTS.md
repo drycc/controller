@@ -97,6 +97,13 @@ controller/
 - `scheduler` property — Returns `get_scheduler(metadata={...})` with labels/annotations. Use this for all K8s operations.
 - Helper methods prefixed with `_` (private).
 - Business logic methods as instance methods on the model (NO separate Service classes).
+- Post-commit model callbacks that provision Kubernetes resources capture the model primary key,
+  reload the committed row, and skip provisioning when it was deleted in the same transaction.
+  If a post-commit Kubernetes update fails after a user edit was persisted, restore the affected
+  fields to their pre-save values with a targeted `QuerySet.update()` so the same request can retry.
+  Certificate Secret deletion rechecks committed Domain references using the captured certificate
+  primary key. Usage outbox delivery uses `transaction.on_commit(..., robust=True)` so broker
+  failures do not prevent later provisioning callbacks; the recovery command retries delivery.
 - App-scoped model `log()` methods delegate to `api.utils.log_app_message` with their module
   logger. It writes the local log before best-effort Celery dispatch; queueing failures are
   logged and never escape into business operations. Quickwit non-success responses are logged

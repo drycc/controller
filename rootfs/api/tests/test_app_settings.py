@@ -1,9 +1,12 @@
+from unittest import mock
+
 import requests_mock
 
 from django.core.cache import cache
 from django.contrib.auth import get_user_model
 from django.db import transaction
 
+from api.exceptions import ServiceUnavailable
 from api.models.app import App
 from api.tests import adapter, DryccTransactionTestCase
 from scheduler import KubeHTTPException
@@ -161,6 +164,25 @@ class TestAppSettings(DryccTransactionTestCase):
             {'autoscale': {'cmd': None}})
         self.assertEqual(response.status_code, 201, response.data)
         self.assertNotIn('cmd', response.data['autoscale'])
+
+    def test_failed_autoscale_can_be_retried(self, mock_requests):
+        app_id = self.create_app()
+        settings_url = f'/v2/apps/{app_id}/settings'
+        scale = {'autoscale': {'cmd': {'min': 2, 'max': 5, 'cpu_percent': 45}}}
+
+        with mock.patch.object(
+                App, 'autoscale', side_effect=ServiceUnavailable('HPA unavailable')):
+            response = self.client.post(settings_url, scale)
+
+        self.assertEqual(response.status_code, 503, response.data)
+        app = App.objects.get(id=app_id)
+        self.assertEqual(app.appsettings_set.latest().autoscale, {})
+
+        response = self.client.post(settings_url, scale)
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(
+            app.scheduler.hpa.get(app_id, f'{app_id}-cmd').status_code, 200)
 
     def test_autoscale_waits_for_remaining_settings_validation(self, mock_requests):
         app_id = self.create_app()

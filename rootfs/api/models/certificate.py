@@ -213,9 +213,12 @@ class Certificate(AuditedModel):
 
         # only delete if it exists and if no other domains depend on secret
         if len(self.domains) == 0:
-            transaction.on_commit(partial(self._delete_secret, namespace, certname))
+            transaction.on_commit(partial(
+                self._delete_secret, namespace, certname, self.pk))
 
-    def _delete_secret(self, namespace, certname):
+    def _delete_secret(self, namespace, certname, certificate_pk):
+        if Domain.objects.filter(certificate_id=certificate_pk).exists():
+            return
         try:
             # We raise an exception when a secret doesn't exist
             self.scheduler.secret.get(namespace, certname)

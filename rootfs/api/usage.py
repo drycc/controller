@@ -209,7 +209,7 @@ def enqueue_usage(
                 _assert_matching_payload(row, unique_payloads[identifier])
 
     if new_payloads:
-        transaction.on_commit(lambda: send_usage.delay())
+        transaction.on_commit(lambda: send_usage.delay(), robust=True)
     return [rows[payload['identifier']] for payload in payloads]
 
 

@@ -4,6 +4,7 @@ import json
 import math
 import uuid
 import hashlib
+from functools import partial
 from django.db import models, transaction
 from django.conf import settings
 from django.template import Template, Context
@@ -73,8 +74,13 @@ class Volume(UuidAuditedModel):
     @transaction.atomic
     def save(self, *args, **kwargs):
         self.check_path()
+        previous_size = None
+        if not self._state.adding:
+            previous_size = Volume.objects.filter(pk=self.pk).values_list(
+                'size', flat=True).first()
         result = super(Volume, self).save(*args, **kwargs)
-        transaction.on_commit(self.save_to_k8s)
+        transaction.on_commit(partial(
+            self._provision_after_commit, self.pk, previous_size))
         return result
 
     @transaction.atomic
@@ -136,6 +142,18 @@ class Volume(UuidAuditedModel):
             msg = "path {} is used by another volume".format(','.join(repeat_path))
             self.log(msg, logging.ERROR)
             raise DryccException(msg)
+
+    @staticmethod
+    def _provision_after_commit(volume_pk, previous_size):
+        volume = Volume.objects.filter(pk=volume_pk).first()
+        if volume is None:
+            return
+        try:
+            volume.save_to_k8s()
+        except Exception:
+            if previous_size is not None:
+                Volume.objects.filter(pk=volume_pk).update(size=previous_size)
+            raise
 
     def save_to_k8s(self):
         if self.type in settings.DRYCC_VOLUME_TEMPLATE:

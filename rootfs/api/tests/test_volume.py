@@ -9,6 +9,7 @@ from unittest import mock
 import requests_mock
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db import transaction
 
 from api.exceptions import DryccException, ServiceUnavailable
 from api.models.app import App
@@ -172,6 +173,33 @@ class VolumeTest(DryccTransactionTestCase):
                 write.assert_not_called()
         self.assertFalse(Volume.objects.filter(app=app, name=volume.name).exists())
 
+    def test_broker_failure_does_not_block_volume_provisioning(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        with (
+            self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'),
+            mock.patch('api.clients.PassportAPI.headers',
+                       new_callable=mock.PropertyMock, return_value={}),
+            mock.patch('api.tasks.send_usage.delay',
+                       side_effect=RuntimeError('broker unavailable')),
+            mock.patch.object(Volume, 'save_to_k8s', autospec=True) as provision,
+        ):
+            Volume.objects.create(app=app, name='myvolume', size='500G')
+
+        provision.assert_called_once()
+
+    def test_deleted_volume_is_not_provisioned_after_commit(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        with (
+            mock.patch.object(Volume, 'save_to_k8s', autospec=True) as provision,
+            mock.patch.object(Volume, 'delete_from_k8s'),
+        ):
+            with transaction.atomic():
+                volume = Volume.objects.create(app=app, name='myvolume', size='500G')
+                volume.delete()
+
+        self.assertFalse(Volume.objects.filter(app=app, name='myvolume').exists())
+        provision.assert_not_called()
+
     def test_volume_expand_archived_app(self, mock_requests):
         response = self.client.post(
             '/v2/apps/{}/volumes'.format(self.app_id),
@@ -221,6 +249,24 @@ class VolumeTest(DryccTransactionTestCase):
                 self.assertEqual(response.status_code, 400, response.data)
                 response = self.client.get(url)
                 self.assertEqual(response.data['size'], '500G')
+
+    def test_failed_expand_restores_size_for_retry(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        volume = Volume.objects.create(app=app, name='myvolume', size='500G')
+
+        with mock.patch(
+                'scheduler.resources.pvc.PersistentVolumeClaim.patch',
+                side_effect=KubeException('resize denied')):
+            with self.assertRaises(ServiceUnavailable):
+                with transaction.atomic():
+                    volume.expand('1000G')
+
+        volume.refresh_from_db()
+        self.assertEqual(volume.size, '500G')
+
+        volume.expand('800G')
+        volume.refresh_from_db()
+        self.assertEqual(volume.size, '800G')
 
     def test_volume_expand(self, mock_requests):
         """

@@ -117,6 +117,15 @@ class AppSettings(UuidAuditedModel):
                 self.summary += ["{} {}".format(self.app.workspace.id, changes)]
             return new
 
+    def _apply_autoscale(self, changes, previous_autoscale):
+        try:
+            for proc, scale in changes.items():
+                self.app.autoscale(proc, scale)
+        except Exception:
+            AppSettings.objects.filter(pk=self.pk).update(autoscale=previous_autoscale)
+            self.autoscale = previous_autoscale
+            raise
+
     def _update_label(self, previous_settings):
         data = getattr(previous_settings, 'label', {}).copy()
         new = getattr(self, 'label', {}).copy()
@@ -178,7 +187,9 @@ class AppSettings(UuidAuditedModel):
             self.delete()
             raise AlreadyExists("{} changed nothing".format(self.app.workspace.id))
         super(AppSettings, self).save(**kwargs)
-        for proc, scale in autoscale_changes.items():
-            transaction.on_commit(partial(self.app.autoscale, proc, scale))
+        if autoscale_changes:
+            transaction.on_commit(partial(
+                self._apply_autoscale, autoscale_changes,
+                previous_settings.autoscale.copy()))
         summary = ' '.join(self.summary)
         self.log('summary of app setting changes: {}'.format(summary), logging.DEBUG)

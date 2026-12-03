@@ -178,6 +178,24 @@ class CertificateUseCase1Test(DryccTestCase):
         secret.get.assert_called_once_with(self.app.id, certificate.certname)
         secret.delete.assert_called_once_with(self.app.id, certificate.certname)
 
+    def test_reattachment_in_detach_transaction_preserves_secret(self):
+        certificate = Certificate.objects.create(
+            app=self.app, name=self.name, certificate=self.cert, key=self.key)
+        certificate.attach(domain=str(self.domain))
+
+        with mock.patch.object(
+                Certificate, 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+            secret = scheduler.return_value.secret
+            secret.get.return_value.json.return_value = {
+                'data': {'tls.crt': self.cert, 'tls.key': self.key},
+            }
+            with self.captureOnCommitCallbacks(execute=True):
+                with transaction.atomic():
+                    certificate.detach(domain=str(self.domain))
+                    certificate.attach(domain=str(self.domain))
+
+            secret.delete.assert_not_called()
+
     def test_delete_certificate(self):
         """Destroying a certificate should generate a 204 response"""
         Certificate.objects.create(
