@@ -70,9 +70,9 @@ class DryccAuthentication(authentication.BaseAuthentication):
         if token.expires():
             try:
                 from api.apps_extra.social_core.backends import OauthCacheManager
+                token.refresh_token()
                 user = OauthCacheManager().get_user(token.oauth['access_token'])
                 cache.set(key, user, timeout=token.oauth['expires_in'])
-                token.refresh_token()
                 return user, token.key
             except exceptions.AuthenticationFailed:
                 return None, None
