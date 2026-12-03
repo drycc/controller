@@ -472,6 +472,7 @@ SOCIAL_AUTH_DRYCC_OIDC_ENDPOINT = os.environ.get(
     f'{DRYCC_PASSPORT_URL}/oauth'
 )
 SOCIAL_AUTH_DRYCC_USE_PKCE = True
+SOCIAL_AUTH_DRYCC_REQUESTS_TIMEOUT = 30
 SOCIAL_AUTH_JSONFIELD_ENABLED = True
 SOCIAL_AUTH_PIPELINE = (
     'social_core.pipeline.social_auth.social_details',
