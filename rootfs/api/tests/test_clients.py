@@ -2,8 +2,83 @@ from unittest import mock
 
 import requests_mock
 from django.test import SimpleTestCase, override_settings
+from requests_toolbelt import user_agent
 
-from api.clients import ManagerAPI
+from api import __version__ as drycc_version
+from api.clients import ManagerAPI, PassportAPI
+
+
+@override_settings(
+    DRYCC_PASSPORT_URL='https://passport.example.test',
+    SOCIAL_AUTH_DRYCC_KEY='controller-client',
+    SOCIAL_AUTH_DRYCC_SECRET='controller-secret',
+    DRYCC_PASSPORT_SCOPES='passport:message',
+)
+class PassportAPITest(SimpleTestCase):
+
+    expected_headers = {
+        'Authorization': 'Bearer service-access-token',
+        'Content-Type': 'application/json',
+        'User-Agent': user_agent('Drycc Controller', drycc_version),
+    }
+
+    @mock.patch('api.clients.cache.set')
+    @mock.patch('api.clients.cache.get')
+    @mock.patch('api.clients.requests.post')
+    def test_headers_match_for_cached_and_new_tokens(
+            self, post, cache_get, cache_set):
+        cache_get.side_effect = ['service-access-token', None]
+        post.return_value.json.return_value = {
+            'access_token': 'service-access-token',
+            'expires_in': 3600,
+            'token_type': 'Bearer',
+            'scope': 'passport:message',
+        }
+
+        with mock.patch.object(
+                PassportAPI, 'get_scopes', return_value={'passport:message'}):
+            cached_headers = PassportAPI().headers
+            fetched_headers = PassportAPI().headers
+
+        post.assert_called_once_with(
+            'https://passport.example.test/oauth/token/',
+            data={
+                'grant_type': 'client_credentials',
+                'client_id': 'controller-client',
+                'client_secret': 'controller-secret',
+                'scope': 'passport:message',
+            },
+            timeout=10,
+        )
+        post.return_value.raise_for_status.assert_called_once_with()
+        cache_set.assert_called_once_with(
+            PassportAPI.TOKEN_CACHE_KEY, 'service-access-token', timeout=3540)
+        self.assertEqual(cached_headers, self.expected_headers)
+        self.assertEqual(fetched_headers, self.expected_headers)
+        self.assertEqual(cached_headers, fetched_headers)
+
+    @mock.patch('api.clients.cache.get', return_value='service-access-token')
+    @mock.patch('api.clients.requests.post')
+    def test_send_message_posts_json_with_cached_token_headers(self, post, cache_get):
+        post.return_value.status_code = 201
+
+        with mock.patch.object(
+                PassportAPI, 'get_scopes', return_value={'passport:message'}):
+            result = PassportAPI().send_message(
+                'autotest', {'title': 'Deployment complete', 'severity': 'success'})
+
+        self.assertIsNone(result)
+        post.assert_called_once_with(
+            'https://passport.example.test/messages/',
+            json={
+                'title': 'Deployment complete',
+                'severity': 'success',
+                'username': 'autotest',
+            },
+            headers=self.expected_headers,
+            timeout=10,
+        )
+        post.return_value.raise_for_status.assert_called_once_with()
 
 
 class ManagerAPITest(SimpleTestCase):
