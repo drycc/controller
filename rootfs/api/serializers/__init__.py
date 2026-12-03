@@ -260,7 +260,7 @@ class AppRunSerializer(serializers.Serializer):
     command = serializers.CharField(default='', allow_blank=True, trim_whitespace=False)
     timeout = serializers.IntegerField(default=3600)
     expires = serializers.IntegerField(default=3600)
-    volumes = serializers.JSONField(required=False)
+    volumes = serializers.DictField(required=False)
 
 
 class BuildSerializer(serializers.ModelSerializer):

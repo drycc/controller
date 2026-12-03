@@ -467,6 +467,25 @@ class AppTest(DryccTestCase):
                 self.assertEqual(response.data['error']['code'], 'VALIDATION_ERROR')
                 self.assertIn(field, response.data['error']['details'])
 
+    def test_run_rejects_non_mapping_volumes(self, mock_requests):
+        app_id = self.create_app()
+        response = self.client.post(
+            f'/v2/apps/{app_id}/build',
+            {'image': 'autotest/example', 'stack': 'container'},
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+
+        for volumes in (['data'], 'data', 42):
+            with self.subTest(volumes=volumes):
+                response = self.client.post(
+                    f'/v2/apps/{app_id}/run',
+                    {'command': 'ls', 'volumes': volumes},
+                    format='json',
+                )
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertEqual(response.data['error']['code'], 'VALIDATION_ERROR')
+                self.assertIn('volumes', response.data['error']['details'])
+
     def test_run_failure(self, mock_requests):
         """Raise a KubeException via scheduler.run"""
         app_id = self.create_app()
