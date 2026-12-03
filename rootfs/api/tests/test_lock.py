@@ -103,6 +103,38 @@ class TestLock(DryccTestCase):
         remaining = cache.get(lock.ptypes_key, [])
         self.assertEqual(set(remaining), {"web", "worker"})
 
+    def test_tokenless_release_only_releases_legacy_ptypes(self):
+        app_id = f"test_tokenless_release_{uuid.uuid4().hex}"
+        legacy_lock = DeployLock(app_id, owner=None)
+        cache.set(legacy_lock.ptypes_key, ["web"], timeout=60)
+
+        legacy_lock.release(["web"])
+        self.assertEqual(legacy_lock.locked(["web"]), [])
+
+        cache.set(legacy_lock.ptypes_key, ["web"], timeout=1)
+        time.sleep(1.1)
+        new_lock = DeployLock(app_id)
+        self.assertTrue(new_lock.acquire(["web"], ttl=60))
+
+        legacy_lock.release(["web"])
+
+        self.assertEqual(new_lock.locked(["web"]), ["web"])
+        new_lock.release(["web"])
+        self.assertEqual(new_lock.locked(["web"]), [])
+
+    def test_force_deploy_owners_release_cleanly(self):
+        app_id = f"test_force_release_{uuid.uuid4().hex}"
+        first_lock = DeployLock(app_id)
+        second_lock = DeployLock(app_id)
+        self.assertTrue(first_lock.acquire(["web"]))
+        self.assertTrue(second_lock.acquire(["web"], force=True))
+
+        first_lock.release(["web"])
+        self.assertEqual(first_lock.locked(["web"]), ["web"])
+        second_lock.release(["web"])
+
+        self.assertEqual(second_lock.locked(["web"]), [])
+
 
 @override_settings(CACHES=REDIS_CACHES)
 class TestRedisLock(DryccTestCase):
@@ -150,6 +182,38 @@ class TestRedisLock(DryccTestCase):
         self.assertEqual(new_lock.locked(["web"]), ["web"])
         new_lock.release(["web"])
         self.assertEqual(new_lock.locked(["web"]), [])
+
+    def test_tokenless_release_only_releases_legacy_ptypes(self):
+        app_id = f"test_tokenless_release_redis_{uuid.uuid4().hex}"
+        legacy_lock = DeployLock(app_id, owner=None)
+        cache.set(legacy_lock.ptypes_key, ["web"], timeout=60)
+
+        legacy_lock.release(["web"])
+        self.assertEqual(legacy_lock.locked(["web"]), [])
+
+        cache.set(legacy_lock.ptypes_key, ["web"], timeout=1)
+        time.sleep(1.1)
+        new_lock = DeployLock(app_id)
+        self.assertTrue(new_lock.acquire(["web"], ttl=60))
+
+        legacy_lock.release(["web"])
+
+        self.assertEqual(new_lock.locked(["web"]), ["web"])
+        new_lock.release(["web"])
+        self.assertEqual(new_lock.locked(["web"]), [])
+
+    def test_force_deploy_owners_release_cleanly(self):
+        app_id = f"test_force_release_redis_{uuid.uuid4().hex}"
+        first_lock = DeployLock(app_id)
+        second_lock = DeployLock(app_id)
+        self.assertTrue(first_lock.acquire(["web"]))
+        self.assertTrue(second_lock.acquire(["web"], force=True))
+
+        first_lock.release(["web"])
+        self.assertEqual(first_lock.locked(["web"]), ["web"])
+        second_lock.release(["web"])
+
+        self.assertEqual(second_lock.locked(["web"]), [])
 
     def test_legacy_ptypes_conflict_with_new_acquire(self):
         app_id = f"test_legacy_conflict_{uuid.uuid4().hex}"

@@ -124,11 +124,14 @@ class DeployLock(CacheLock):
         client = redis_cache._cache.get_client(key, write=True)
         released = []
         for ptype in ptypes:
-            if self.owner is None:
-                released.append(ptype)
-                client.srem(key, ptype)
-                continue
             owner_key = redis_cache.make_key(f"{self.native_ptypes_key}:owners:{ptype}")
+            if self.owner is None:
+                if client.eval(
+                        "if redis.call('exists', KEYS[2]) == 1 then return 0 end "
+                        "redis.call('srem', KEYS[1], ARGV[1]) return 1",
+                        2, key, owner_key, ptype):
+                    released.append(ptype)
+                continue
             if client.eval(
                     "if redis.call('srem', KEYS[2], ARGV[1]) == 0 then return 0 end "
                     "if redis.call('scard', KEYS[2]) == 0 then "
@@ -142,10 +145,13 @@ class DeployLock(CacheLock):
         owners = cache.get(self.owners_key, {})
         released = []
         for ptype in ptypes:
+            ptype_owners = set(owners.get(ptype, []))
             if self.owner is None:
+                if any(owner is not None for owner in ptype_owners):
+                    continue
+                owners.pop(ptype, None)
                 released.append(ptype)
                 continue
-            ptype_owners = set(owners.get(ptype, []))
             if self.owner not in ptype_owners:
                 continue
             ptype_owners.remove(self.owner)
@@ -154,8 +160,7 @@ class DeployLock(CacheLock):
             else:
                 owners.pop(ptype, None)
                 released.append(ptype)
-        if released or self.owner is None:
-            cache.set(self.owners_key, owners)
+        cache.set(self.owners_key, owners)
         return released
 
     def release(self, ptypes):
