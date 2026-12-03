@@ -10,7 +10,6 @@ import idna
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.utils import timezone
-from django.utils.translation import gettext_lazy
 from rest_framework import serializers
 
 
@@ -173,21 +172,6 @@ class CamelCaseJSONField(JSONFieldSerializer):
     def to_representation(self, obj):
         val = super().to_representation(obj)
         return self.underscoreize(val)
-
-
-class AuthSerializer(serializers.Serializer):
-    username = serializers.CharField(
-        label=gettext_lazy("Username"),
-        required=False,
-        write_only=True
-    )
-    password = serializers.CharField(
-        label=gettext_lazy("Password"),
-        style={'input_type': 'password'},
-        required=False,
-        trim_whitespace=False,
-        write_only=True,
-    )
 
 
 class AuthTokenSerializer(serializers.Serializer):

@@ -33,10 +33,10 @@ class PassportAPI(object):
         self.base_url = settings.DRYCC_PASSPORT_URL.rstrip("/")
 
     @property
-    def headers(self) -> str:
+    def headers(self) -> Dict[str, str]:
         token = cache.get(self.TOKEN_CACHE_KEY)
         if token and self.get_scopes(token) == set(settings.DRYCC_PASSPORT_SCOPES.split()):
-            return token
+            return self._build_headers(token)
         resp = requests.post(
             f"{self.base_url}/oauth/token/",
             data={
@@ -52,6 +52,10 @@ class PassportAPI(object):
         token = body["access_token"]
         ttl = max(int(body.get("expires_in", 3600)) - self.TOKEN_REFRESH_LEEWAY, 60)
         cache.set(self.TOKEN_CACHE_KEY, token, timeout=ttl)
+        return self._build_headers(token)
+
+    @staticmethod
+    def _build_headers(token: str) -> Dict[str, str]:
         return {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",

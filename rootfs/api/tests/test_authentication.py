@@ -1,7 +1,6 @@
 import json
 from unittest import mock
 
-import requests
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from rest_framework.test import APIRequestFactory
@@ -112,79 +111,6 @@ class AuthenticationTest(DryccTransactionTestCase):
         request = self.factory.get('/', HTTP_AUTHORIZATION='token invalid_token_abc123')
         with self.assertRaisesMessage(AuthenticationFailed, "Invalid token."):
             self.auth.authenticate(request)
-
-
-@mock.patch('api.views.auth.oauth_cache_manager.drycc_oauth.get_key_and_secret',
-            return_value=('client-id', 'client-secret'))
-@mock.patch('api.views.auth.oauth_cache_manager.drycc_oauth.access_token_url',
-            return_value='https://passport.example.com/oauth/token/')
-@mock.patch('api.views.auth.requests.post')
-class AuthLoginTest(DryccTransactionTestCase):
-
-    def login(self):
-        return self.client.post('/v2/auth/login/', {
-            'username': 'autotest',
-            'password': 'password',
-        })
-
-    def test_login_upstream_timeout(self, mock_post, mock_token_url, mock_credentials):
-        mock_post.side_effect = requests.exceptions.Timeout('timed out')
-
-        response = self.login()
-
-        self.assertEqual(response.status_code, 503)
-        mock_post.assert_called_once()
-
-    def test_login_upstream_connection_error(self, mock_post, mock_token_url,
-                                             mock_credentials):
-        mock_post.side_effect = requests.exceptions.ConnectionError('connection refused')
-
-        response = self.login()
-
-        self.assertEqual(response.status_code, 503)
-
-    def test_login_upstream_server_error(self, mock_post, mock_token_url, mock_credentials):
-        mock_post.return_value.status_code = 502
-        mock_post.return_value.text = 'Bad Gateway'
-        mock_post.return_value.headers = {'Content-Type': 'text/html'}
-
-        response = self.login()
-
-        self.assertEqual(response.status_code, 503)
-
-    def test_login_upstream_client_json_error(self, mock_post, mock_token_url,
-                                              mock_credentials):
-        mock_post.return_value.status_code = 401
-        mock_post.return_value.headers = {'Content-Type': 'application/json'}
-        mock_post.return_value.json.return_value = {'error': 'invalid_grant'}
-
-        response = self.login()
-
-        self.assertEqual(response.status_code, 401)
-        self.assertEqual(json.loads(response.content), {'error': 'invalid_grant'})
-
-    def test_login_upstream_client_non_json_error(self, mock_post, mock_token_url,
-                                                  mock_credentials):
-        mock_post.return_value.status_code = 401
-        mock_post.return_value.text = 'Unauthorized'
-        mock_post.return_value.headers = {'Content-Type': 'text/plain'}
-
-        response = self.login()
-
-        self.assertEqual(response.status_code, 401)
-        self.assertEqual(response.content, b'Unauthorized')
-
-    def test_login_success(self, mock_post, mock_token_url, mock_credentials):
-        token = {'access_token': 'access-token', 'token_type': 'Bearer'}
-        mock_post.return_value.status_code = 200
-        mock_post.return_value.json.return_value = token
-
-        response = self.login()
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(mock_post.call_args.kwargs.get('timeout'), (5, 30))
-        key = json.loads(response.content)['key']
-        self.assertIsNotNone(key)
 
 
 class AuthTokenTest(DryccTransactionTestCase):
