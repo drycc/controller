@@ -318,7 +318,7 @@ class Pod(Resource):
                 pod = self.pod.get(namespace, name).json()
                 # hide pod if it is passed the graceful termination period
                 if self.deleted(pod):
-                    return
+                    return response
             except KubeHTTPException as e:
                 if e.response.status_code == 404:
                     break
