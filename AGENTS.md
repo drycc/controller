@@ -101,6 +101,8 @@ controller/
   reload the committed row, and skip provisioning when it was deleted in the same transaction.
   If a post-commit Kubernetes update fails after a user edit was persisted, restore the affected
   fields to their pre-save values with a targeted `QuerySet.update()` so the same request can retry.
+  Delete unprovisioned new rows when creation fails, and enroll create Usage only after successful
+  provisioning. Log compensation failures without replacing the original provisioning error.
   Certificate Secret deletion rechecks committed Domain references using the captured certificate
   primary key. Usage outbox delivery uses `transaction.on_commit(..., robust=True)` so broker
   failures do not prevent later provisioning callbacks; the recovery command retries delivery.
@@ -184,7 +186,14 @@ class MyModel(UuidAuditedModel):
   targeted `QuerySet.update()` instead of recursive `save()` calls.
 - Deferred refresh callbacks retain only the App primary key and reload the App after commit.
   Skip the refresh when it no longer exists so Workspace cascades and App queryset deletes do
-  not execute against deleted TLS and networking rows.
+  not execute against deleted TLS and networking rows. Failed TLS updates and Domain creates
+  compensate their persisted rows so the identical request retries the refresh. Domain/Gateway
+  deletes cannot be replayed; log their refresh failure and let `load_db_state_to_k8s` reconcile
+  the remaining committed rows.
+- `AppSettings.save()` registers one ordered post-commit callback for routable networking and
+  autoscale changes. Routable failures also restore derived Route fields. Each operation has its
+  own compensation, and one failure must not prevent the other operation from running. Do not
+  split these into signal/model callbacks or hide the first error with `robust=True`.
 
 ## View Conventions
 

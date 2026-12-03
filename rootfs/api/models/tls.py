@@ -144,6 +144,7 @@ class TLS(UuidAuditedModel):
                     raise AlreadyExists(
                         "{} changed nothing".format(self.app.workspace.id))
                 self.https_enforced = previous_tls_settings.https_enforced
+            self._previous_tls_settings = previous_tls_settings
             previous_tls_settings.delete()
         except TLS.DoesNotExist:
             pass

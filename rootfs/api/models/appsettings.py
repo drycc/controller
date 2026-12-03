@@ -1,3 +1,4 @@
+import copy
 import logging
 
 from functools import partial
@@ -10,6 +11,7 @@ from api.utils import log_app_message
 from api.exceptions import DryccException, AlreadyExists, UnprocessableEntity
 from scheduler.datautils import dict_diff
 from .base import UuidAuditedModel
+from .gateway import Route
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
@@ -126,6 +128,52 @@ class AppSettings(UuidAuditedModel):
             self.autoscale = previous_autoscale
             raise
 
+    def _refresh_routable(self, previous_routable):
+        routes = {
+            route.pk: {
+                'routable': route.routable,
+                'parent_refs': copy.deepcopy(route.parent_refs),
+            }
+            for route in self.app.route_set.all()
+        }
+        try:
+            self.app.refresh_networking(routes=True, routable=self.routable)
+        except Exception:
+            AppSettings.objects.filter(pk=self.pk).update(routable=previous_routable)
+            for route_pk, values in routes.items():
+                Route.objects.filter(pk=route_pk).update(**values)
+            self.routable = previous_routable
+            raise
+
+    @staticmethod
+    def _apply_after_commit(
+            settings_pk, app_pk, routable_changed, previous_routable,
+            autoscale_changes, previous_autoscale):
+        from .app import App
+
+        settings = AppSettings.objects.filter(pk=settings_pk).first()
+        app = App.objects.filter(pk=app_pk).first()
+        if settings is None or app is None:
+            return
+        settings.app = app
+        operations = []
+        if routable_changed:
+            operations.append(partial(settings._refresh_routable, previous_routable))
+        if autoscale_changes:
+            operations.append(partial(
+                settings._apply_autoscale, autoscale_changes, previous_autoscale))
+        error = None
+        for operation in operations:
+            try:
+                operation()
+            except Exception as exc:
+                if error is None:
+                    error = exc
+                else:
+                    logger.exception('AppSettings post-commit operation failed')
+        if error is not None:
+            raise error
+
     def _update_label(self, previous_settings):
         data = getattr(previous_settings, 'label', {}).copy()
         new = getattr(self, 'label', {}).copy()
@@ -186,10 +234,18 @@ class AppSettings(UuidAuditedModel):
         if not self.summary and previous_settings:
             self.delete()
             raise AlreadyExists("{} changed nothing".format(self.app.workspace.id))
+        routable_changed = (
+            previous_settings is not None and previous_settings.routable != self.routable)
         super(AppSettings, self).save(**kwargs)
-        if autoscale_changes:
+        if routable_changed or autoscale_changes:
             transaction.on_commit(partial(
-                self._apply_autoscale, autoscale_changes,
-                previous_settings.autoscale.copy()))
+                self._apply_after_commit,
+                self.pk,
+                self.app.pk,
+                routable_changed,
+                previous_settings.routable,
+                autoscale_changes,
+                previous_settings.autoscale.copy(),
+            ))
         summary = ' '.join(self.summary)
         self.log('summary of app setting changes: {}'.format(summary), logging.DEBUG)

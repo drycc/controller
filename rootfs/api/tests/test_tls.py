@@ -174,6 +174,25 @@ class TestTLS(DryccTransactionTestCase):
             data)
         self.assertEqual(response.status_code, 400, response.data)
 
+    def test_failed_tls_update_restores_values_for_retry(self, mock_requests):
+        app_id = self.create_app()
+        app = App.objects.get(id=app_id)
+        url = f'/v2/apps/{app_id}/tls'
+
+        with mock.patch.object(
+                App, 'refresh_networking',
+                side_effect=ServiceUnavailable('network refresh unavailable')) as refresh:
+            response = self.client.post(url, {'https_enforced': True})
+
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertIsNone(app.tls_set.latest().https_enforced)
+        refresh.assert_called_once()
+
+        response = self.client.post(url, {'https_enforced': True})
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertTrue(app.tls_set.latest().https_enforced)
+
     def test_tls_rollback_does_not_change_certificate(self, mock_requests):
         app_id = self.create_app()
         app = App.objects.get(id=app_id)

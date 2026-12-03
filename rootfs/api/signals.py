@@ -7,6 +7,7 @@ import logging
 import time
 import urllib.parse
 import uuid
+from functools import partial
 
 import requests
 from django.conf import settings
@@ -34,13 +35,28 @@ User = get_user_model()
 logger = logging.getLogger(__name__)
 
 
-def _refresh_networking_on_commit(app, **changes):
+def _refresh_networking_on_commit(
+        app, compensate=None, reconcile=False, **changes):
     app_pk = app.pk
 
     def refresh():
         current_app = App.objects.select_related('workspace').filter(pk=app_pk).first()
-        if current_app is not None:
+        if current_app is None:
+            return
+        try:
             current_app.refresh_networking(**changes)
+        except Exception:
+            if compensate is not None:
+                try:
+                    compensate()
+                except Exception:
+                    logger.exception(
+                        'Networking compensation failed for app %s', app_pk)
+            if reconcile:
+                logger.exception(
+                    'Networking refresh failed for app %s; load_db_state_to_k8s will reconcile it',
+                    app_pk)
+            raise
 
     transaction.on_commit(refresh)
 
@@ -164,8 +180,18 @@ def tls_changed_handle(sender, instance: TLS, created=False, update_fields=None,
     https_enforced = created or bool(update_fields and "https_enforced" in update_fields)
     certificates = created or bool(update_fields and "certs_auto_enabled" in update_fields)
     if issuer or https_enforced or certificates:
+        previous = getattr(instance, '_previous_tls_settings', None)
+        compensate = None
+        if previous is not None:
+            values = {
+                'issuer': previous.issuer,
+                'https_enforced': previous.https_enforced,
+                'certs_auto_enabled': previous.certs_auto_enabled,
+            }
+            compensate = partial(TLS.objects.filter(pk=instance.pk).update, **values)
         _refresh_networking_on_commit(
             instance.app,
+            compensate=compensate,
             issuer=issuer,
             certificate=certificates,
             gateways=certificates,
@@ -191,7 +217,7 @@ def gateway_changed_handle(
 def gateway_deleted_handle(sender, instance: Gateway, **kwargs):
     if isinstance(kwargs.get('origin'), App):
         return
-    _refresh_networking_on_commit(instance.app, issuer=True, routes=True)
+    _refresh_networking_on_commit(instance.app, reconcile=True, issuer=True, routes=True)
 
 
 @receiver(signal=[post_save, post_delete], sender=Service)
@@ -206,19 +232,21 @@ def service_changed_handle(
 @receiver(signal=[post_save, post_delete], sender=Domain)
 def domain_changed_handle(
         sender, instance: Domain, created=False, update_fields=None, **kwargs):
-    if kwargs['signal'] == post_delete and isinstance(kwargs.get('origin'), App):
+    deleted = kwargs['signal'] == post_delete
+    if deleted and isinstance(kwargs.get('origin'), App):
         return
+    compensate = None
+    if created:
+        compensate = partial(Domain.objects.filter(pk=instance.pk).delete)
+
     _refresh_networking_on_commit(
-        instance.app, certificate=True, gateways=True, routes=True)
-
-
-@receiver(signal=[post_save, post_delete], sender=AppSettings)
-def appsettings_changed_handle(
-        sender, instance: AppSettings, created=False, update_fields=None, **kwargs):
-    prev_settings = instance.previous()
-    if prev_settings and prev_settings.routable != instance.routable:
-        _refresh_networking_on_commit(
-            instance.app, routes=True, routable=instance.routable)
+        instance.app,
+        compensate=compensate,
+        reconcile=deleted,
+        certificate=True,
+        gateways=True,
+        routes=True,
+    )
 
 
 @receiver(post_save, sender=Config)
@@ -228,13 +256,4 @@ def config_changed_handle(sender, instance: Config, created=False, update_fields
     if ManagerAPI().enabled and (
             created or (update_fields is not None and "limits" in update_fields)):
         enqueue_usage(instance.app.to_usage(
-            time.time(), event_key=uuid.uuid4().hex))
-
-
-@receiver(post_save, sender=Volume)
-def volume_changed_handle(sender, instance: Volume, created=False, update_fields=None, **kwargs):
-    # measure volumes to workflow manager
-    from api.clients import ManagerAPI
-    if ManagerAPI().enabled and created:
-        enqueue_usage(instance.to_usage(
             time.time(), event_key=uuid.uuid4().hex))

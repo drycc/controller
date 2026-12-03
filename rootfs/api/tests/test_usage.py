@@ -641,7 +641,7 @@ class RealTimeUsageSignalIntegrationTest(DryccTestCase):
         self.assertEqual(row.payload['usage'], 3)
         self.assertEqual(row.payload['name'], 'standard-web')
 
-    def test_volume_create_signal_enqueues_keyed_event(self, mock_requests):
+    def test_volume_create_enqueues_keyed_event_after_provisioning(self, mock_requests):
         self.run_enabled(lambda: Volume.objects.create(
             app=self.app, name='data', size='1G'))
 
@@ -659,8 +659,6 @@ class UsageSignalTest(SimpleTestCase):
         self.app.to_usage.return_value = [self.event]
         self.config = mock.Mock()
         self.config.app = self.app
-        self.volume = mock.Mock()
-        self.volume.to_usage.return_value = [self.event]
 
     def test_enabled_signals_enqueue_fresh_real_time_events(self):
         event_key = uuid.UUID(int=1)
@@ -673,9 +671,6 @@ class UsageSignalTest(SimpleTestCase):
             }),
             ('config limits', signals.config_changed_handle, self.config, self.app.to_usage, {
                 'created': False, 'update_fields': {'limits'},
-            }),
-            ('volume created', signals.volume_changed_handle, self.volume, self.volume.to_usage, {
-                'created': True, 'update_fields': None,
             }),
         )
         for name, handler, instance, producer, signal_kwargs in cases:
@@ -708,9 +703,6 @@ class UsageSignalTest(SimpleTestCase):
             ('config other field', signals.config_changed_handle, self.config, self.app.to_usage, {
                 'created': False, 'update_fields': {'values'},
             }),
-            ('volume update', signals.volume_changed_handle, self.volume, self.volume.to_usage, {
-                'created': False, 'update_fields': {'size'},
-            }),
         )
         for name, handler, instance, producer, signal_kwargs in cases:
             with self.subTest(signal=name):
@@ -729,9 +721,6 @@ class UsageSignalTest(SimpleTestCase):
                 'created': False, 'update_fields': {'structure'},
             }),
             (signals.config_changed_handle, self.config, self.app.to_usage, {
-                'created': True, 'update_fields': None,
-            }),
-            (signals.volume_changed_handle, self.volume, self.volume.to_usage, {
                 'created': True, 'update_fields': None,
             }),
         )
@@ -756,9 +745,6 @@ class UsageSignalTest(SimpleTestCase):
             (signals.config_changed_handle, self.config, {
                 'created': True, 'update_fields': None,
             }),
-            (signals.volume_changed_handle, self.volume, {
-                'created': True, 'update_fields': None,
-            }),
         )
         with mock.patch(
                 'api.clients.PassportAPI.headers', new_callable=mock.PropertyMock) as headers, \
@@ -774,7 +760,6 @@ class UsageSignalTest(SimpleTestCase):
         enqueue.assert_not_called()
         event_key.assert_not_called()
         self.app.to_usage.assert_not_called()
-        self.volume.to_usage.assert_not_called()
 
     def test_each_real_time_emission_uses_a_new_event_key(self):
         keys = [uuid.UUID(int=1), uuid.UUID(int=2)]

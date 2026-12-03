@@ -2,6 +2,7 @@ import logging
 import copy
 import json
 import math
+import time
 import uuid
 import hashlib
 from functools import partial
@@ -9,10 +10,11 @@ from django.db import models, transaction
 from django.conf import settings
 from django.template import Template, Context
 from django.contrib.auth import get_user_model
+from api.clients import ManagerAPI
 from api.utils import log_app_message
 from api.validators import validate_label
 from api.exceptions import DryccException, ServiceUnavailable
-from api.usage import build_usage_event
+from api.usage import build_usage_event, enqueue_usage
 from scheduler import KubeException
 from .base import UuidAuditedModel, handle_k8s_upsert_error
 
@@ -74,13 +76,14 @@ class Volume(UuidAuditedModel):
     @transaction.atomic
     def save(self, *args, **kwargs):
         self.check_path()
+        created = self._state.adding
         previous_size = None
-        if not self._state.adding:
+        if not created:
             previous_size = Volume.objects.filter(pk=self.pk).values_list(
                 'size', flat=True).first()
         result = super(Volume, self).save(*args, **kwargs)
         transaction.on_commit(partial(
-            self._provision_after_commit, self.pk, previous_size))
+            self._provision_after_commit, self.pk, previous_size, created))
         return result
 
     @transaction.atomic
@@ -108,6 +111,10 @@ class Volume(UuidAuditedModel):
         accordingly.
         """
         log_app_message(logger, self.app.id, message, level)
+
+    def _emit_create_usage(self):
+        if ManagerAPI().enabled:
+            enqueue_usage(self.to_usage(time.time(), event_key=uuid.uuid4().hex))
 
     def to_usage(self, timestamp: float, event_key: str | None = None):
         return [build_usage_event(
@@ -144,16 +151,23 @@ class Volume(UuidAuditedModel):
             raise DryccException(msg)
 
     @staticmethod
-    def _provision_after_commit(volume_pk, previous_size):
+    def _provision_after_commit(volume_pk, previous_size, created):
         volume = Volume.objects.filter(pk=volume_pk).first()
         if volume is None:
             return
         try:
             volume.save_to_k8s()
         except Exception:
-            if previous_size is not None:
-                Volume.objects.filter(pk=volume_pk).update(size=previous_size)
+            try:
+                if created:
+                    Volume.objects.filter(pk=volume_pk).delete()
+                else:
+                    Volume.objects.filter(pk=volume_pk).update(size=previous_size)
+            except Exception:
+                logger.exception('Volume compensation failed for %s', volume_pk)
             raise
+        if created:
+            volume._emit_create_usage()
 
     def save_to_k8s(self):
         if self.type in settings.DRYCC_VOLUME_TEMPLATE:

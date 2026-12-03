@@ -12,6 +12,8 @@ from api.models.app import App
 from api.models.base import PTYPE_WEB
 from api.models.domain import Domain
 from api.models.gateway import Gateway
+from api.exceptions import ServiceUnavailable
+from api.management.commands.load_db_state_to_k8s import Command
 from api.tests import DryccTestCase
 
 import idna
@@ -272,6 +274,61 @@ class DomainTest(DryccTestCase):
         with self.captureOnCommitCallbacks(execute=True):
             response = self.client.delete(f'{url}/first.example.com')
         self.assertEqual(response.status_code, 204, response.data)
+        certificate = app.scheduler.certificate.get(
+            self.app_id, f'{self.app_id}-auto-tls').json()
+        self.assertEqual(certificate['spec']['dnsNames'], ['second.example.com'])
+
+    def test_failed_domain_create_can_be_retried(self):
+        url = f'/v2/apps/{self.app_id}/domains'
+        data = {'domain': 'retry.example.com', 'ptype': PTYPE_WEB}
+        with self.assertRaises(ServiceUnavailable):
+            with mock.patch.object(
+                    App, 'refresh_networking',
+                    side_effect=ServiceUnavailable('network refresh unavailable')) as refresh, \
+                    mock.patch('api.signals.logger.exception'):
+                with self.captureOnCommitCallbacks(execute=True):
+                    response = self.client.post(url, data)
+                    self.assertEqual(response.status_code, 201, response.data)
+
+        refresh.assert_called()
+        self.assertFalse(Domain.objects.filter(domain=data['domain']).exists())
+
+        response = self.client.post(url, data)
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertTrue(Domain.objects.filter(domain=data['domain']).exists())
+
+    def test_failed_domain_delete_is_logged_and_reconciled(self):
+        app = App.objects.get(id=self.app_id)
+        Gateway.objects.create(
+            app=app, name=self.app_id, ports=[{'port': 80, 'protocol': 'HTTP'}])
+        url = f'/v2/apps/{self.app_id}/domains'
+        with self.captureOnCommitCallbacks(execute=True):
+            for hostname in ('first.example.com', 'second.example.com'):
+                response = self.client.post(url, {'domain': hostname, 'ptype': PTYPE_WEB})
+                self.assertEqual(response.status_code, 201, response.data)
+            response = self.client.post(
+                f'/v2/apps/{self.app_id}/tls', {'certs_auto_enabled': True})
+            self.assertEqual(response.status_code, 201, response.data)
+
+        with self.assertRaises(ServiceUnavailable):
+            with mock.patch.object(
+                    App, 'refresh_networking',
+                    side_effect=ServiceUnavailable('network refresh unavailable')), \
+                    mock.patch('api.signals.logger.exception') as log_exception:
+                with self.captureOnCommitCallbacks(execute=True):
+                    response = self.client.delete(f'{url}/first.example.com')
+                    self.assertEqual(response.status_code, 204, response.data)
+
+        self.assertFalse(Domain.objects.filter(domain='first.example.com').exists())
+        log_exception.assert_called()
+        certificate = app.scheduler.certificate.get(
+            self.app_id, f'{self.app_id}-auto-tls').json()
+        self.assertEqual(
+            certificate['spec']['dnsNames'], ['first.example.com', 'second.example.com'])
+
+        Command().save_apps()
+
         certificate = app.scheduler.certificate.get(
             self.app_id, f'{self.app_id}-auto-tls').json()
         self.assertEqual(certificate['spec']['dnsNames'], ['second.example.com'])

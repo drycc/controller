@@ -19,6 +19,7 @@ from api.models.gateway import Gateway, Route
 from api.models.release import Release
 from api.models.service import Service
 from api.models.tls import TLS
+from api.management.commands.load_db_state_to_k8s import Command
 from api.validators import validate_json
 from api.tests import TEST_ROOT, DryccTransactionTestCase
 from api.serializers.schemas.rules import SCHEMA as RULES_SCHEMA
@@ -485,6 +486,65 @@ class GatewayTest(BaseGatewayTest):
             'kind': 'Gateway',
             'name': 'bing-gateway-2',
         }])
+
+    def test_failed_gateway_delete_is_logged_and_reconciled(self):
+        app_id = self.create_app()
+        self.create_gateway(app_id, 'bing-gateway-1', 8000, 'HTTP')
+        self.create_gateway(app_id, 'bing-gateway-2', 8001, 'HTTP')
+        app = App.objects.get(id=app_id)
+        app.refresh_networking(issuer=True)
+
+        with mock.patch.object(
+                App, 'refresh_networking',
+                side_effect=ServiceUnavailable('network refresh unavailable')), \
+                mock.patch('api.signals.logger.exception') as log_exception:
+            response = self.client.delete(f'/v2/apps/{app_id}/gateways/bing-gateway-1/')
+
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertFalse(Gateway.objects.filter(name='bing-gateway-1').exists())
+        log_exception.assert_called()
+        issuer = app.scheduler.issuer.get(app_id, app_id).json()
+        parent_refs = issuer['spec']['acme']['solvers'][0][
+            'http01']['gatewayHTTPRoute']['parentRefs']
+        self.assertEqual({ref['name'] for ref in parent_refs}, {
+            'bing-gateway-1', 'bing-gateway-2'})
+
+        Command().save_apps()
+
+        issuer = app.scheduler.issuer.get(app_id, app_id).json()
+        parent_refs = issuer['spec']['acme']['solvers'][0][
+            'http01']['gatewayHTTPRoute']['parentRefs']
+        self.assertEqual(parent_refs, [{
+            'group': 'gateway.networking.k8s.io',
+            'kind': 'Gateway',
+            'name': 'bing-gateway-2',
+        }])
+
+    def test_failed_routable_refresh_restores_route_for_retry(self):
+        app_id = self.create_app_with_domain_and_deploy()
+        route = Route.objects.get(app__id=app_id, name=app_id)
+        self.assertTrue(route.routable)
+
+        with mock.patch.object(
+                Route, 'refresh_to_k8s',
+                side_effect=ServiceUnavailable('route refresh unavailable')):
+            response = self.client.post(
+                f'/v2/apps/{app_id}/settings', {'routable': False})
+
+        self.assertEqual(response.status_code, 503, response.data)
+        route.refresh_from_db()
+        self.assertTrue(route.routable)
+        app = App.objects.get(id=app_id)
+        self.assertTrue(app.appsettings_set.latest().routable)
+
+        response = self.client.post(f'/v2/apps/{app_id}/settings', {'routable': False})
+
+        self.assertEqual(response.status_code, 201, response.data)
+        route.refresh_from_db()
+        self.assertFalse(route.routable)
+        self.assertEqual(
+            route.scheduler.httproute.get(app_id, app_id, ignore_exception=True).status_code,
+            404)
 
     def test_gateway_tls_changes_default_ports(self):
         app_id = self.create_app_with_domain_and_deploy()

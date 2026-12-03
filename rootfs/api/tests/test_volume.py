@@ -14,6 +14,7 @@ from django.db import transaction
 from api.exceptions import DryccException, ServiceUnavailable
 from api.models.app import App
 from api.models.volume import Volume
+from api.models.usage import UsageOutbox
 from api.tests import adapter, DryccTransactionTestCase
 from scheduler import KubeException, KubeHTTPException
 
@@ -186,6 +187,44 @@ class VolumeTest(DryccTransactionTestCase):
             Volume.objects.create(app=app, name='myvolume', size='500G')
 
         provision.assert_called_once()
+
+    def test_failed_manager_enabled_create_deletes_row_and_defers_usage(self, mock_requests):
+        url = f'/v2/apps/{self.app_id}/volumes'
+        data = {'name': 'retry-volume', 'size': '500G'}
+        with (
+            self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'),
+            mock.patch('api.clients.PassportAPI.headers',
+                       new_callable=mock.PropertyMock, return_value={}),
+            mock.patch('api.clients.ManagerAPI.get_workspace_status',
+                       return_value=(True, None)),
+            mock.patch('api.clients.ManagerAPI.get_user_status', return_value=(True, None)),
+            mock.patch('api.tasks.send_usage.delay') as send_usage,
+            mock.patch.object(
+                Volume, 'save_to_k8s', autospec=True,
+                side_effect=ServiceUnavailable('volume provisioning unavailable')),
+        ):
+            response = self.client.post(url, data)
+
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertFalse(Volume.objects.filter(name=data['name']).exists())
+        self.assertEqual(UsageOutbox.objects.count(), 0)
+        send_usage.assert_not_called()
+
+        with (
+            self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'),
+            mock.patch('api.clients.PassportAPI.headers',
+                       new_callable=mock.PropertyMock, return_value={}),
+            mock.patch('api.clients.ManagerAPI.get_workspace_status',
+                       return_value=(True, None)),
+            mock.patch('api.clients.ManagerAPI.get_user_status', return_value=(True, None)),
+            mock.patch('api.tasks.send_usage.delay') as send_usage,
+        ):
+            response = self.client.post(url, data)
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertTrue(Volume.objects.filter(name=data['name']).exists())
+        self.assertEqual(UsageOutbox.objects.count(), 1)
+        send_usage.assert_called_once_with()
 
     def test_deleted_volume_is_not_provisioned_after_commit(self, mock_requests):
         app = App.objects.get(id=self.app_id)
