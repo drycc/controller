@@ -7,9 +7,18 @@ from rest_framework.test import APIRequestFactory
 from rest_framework.exceptions import AuthenticationFailed
 
 from api.authentication import DryccAuthentication
+from api.models.base import Token
 from api.tests import DryccTransactionTestCase
 
 User = get_user_model()
+
+REFRESHED_OAUTH = {
+    'access_token': 'A1',
+    'expires_in': 7200,
+    'token_type': 'Bearer',
+    'scope': 'openid',
+    'refresh_token': 'R1',
+}
 
 
 class AuthenticationTest(DryccTransactionTestCase):
@@ -21,6 +30,15 @@ class AuthenticationTest(DryccTransactionTestCase):
         self.auth = DryccAuthentication()
         self.user = User.objects.get(username='autotest')
         self.token_key = self.get_or_create_token(self.user)
+
+    def set_token_oauth(self, expires_in):
+        Token.objects.filter(key=self.token_key).update(oauth={
+            'access_token': 'A0',
+            'expires_in': expires_in,
+            'token_type': 'Bearer',
+            'scope': 'openid',
+            'refresh_token': 'R0',
+        })
 
     def test_authenticate_no_auth_header(self):
         """Test authentication without an authorization header"""
@@ -105,6 +123,95 @@ class AuthenticationTest(DryccTransactionTestCase):
         request = self.factory.get('/', HTTP_AUTHORIZATION=f'token {self.token_key}')
         with self.assertRaisesMessage(AuthenticationFailed, "Workspace inactive"):
             self.auth.authenticate(request)
+
+    def test_expired_token_uses_refreshed_access_token_for_userinfo(self):
+        self.set_token_oauth(expires_in=-1)
+
+        def refresh(token):
+            token.oauth = REFRESHED_OAUTH.copy()
+
+        with mock.patch.object(
+                Token, 'refresh_token', autospec=True, side_effect=refresh), \
+                mock.patch(
+                    'api.apps_extra.social_core.backends.OauthCacheManager.get_user',
+                    return_value=self.user) as mock_get_user, \
+                mock.patch('api.authentication.cache.set'):
+            user, key = self.auth.authenticate_credentials(self.token_key)
+
+        self.assertEqual(user, self.user)
+        self.assertEqual(key, self.token_key)
+        mock_get_user.assert_called_once_with('A1')
+
+    def test_expired_token_refreshes_before_cache_write(self):
+        self.set_token_oauth(expires_in=-1)
+        events = []
+
+        def refresh(token):
+            events.append('refresh')
+            token.oauth = REFRESHED_OAUTH.copy()
+
+        def set_cache(key, value, timeout):
+            events.append('cache')
+
+        with mock.patch.object(
+                Token, 'refresh_token', autospec=True, side_effect=refresh), \
+                mock.patch(
+                    'api.apps_extra.social_core.backends.OauthCacheManager.get_user',
+                    return_value=self.user), \
+                mock.patch('api.authentication.cache.set', side_effect=set_cache):
+            self.auth.authenticate_credentials(self.token_key)
+
+        self.assertEqual(events, ['refresh', 'cache'])
+
+    def test_expired_token_cache_uses_refreshed_expiry(self):
+        self.set_token_oauth(expires_in=-1)
+
+        def refresh(token):
+            token.oauth = REFRESHED_OAUTH.copy()
+
+        with mock.patch.object(
+                Token, 'refresh_token', autospec=True, side_effect=refresh), \
+                mock.patch(
+                    'api.apps_extra.social_core.backends.OauthCacheManager.get_user',
+                    return_value=self.user), \
+                mock.patch('api.authentication.cache.set') as mock_cache_set:
+            self.auth.authenticate_credentials(self.token_key)
+
+        mock_cache_set.assert_called_once_with(
+            self.token_key, self.user, timeout=7200)
+
+    def test_nonexpired_token_does_not_refresh(self):
+        self.set_token_oauth(expires_in=3600)
+
+        with mock.patch.object(Token, 'refresh_token', autospec=True) as mock_refresh, \
+                mock.patch(
+                    'api.apps_extra.social_core.backends.OauthCacheManager.get_user'
+                ) as mock_get_user, \
+                mock.patch('api.authentication.cache.set') as mock_cache_set:
+            user, key = self.auth.authenticate_credentials(self.token_key)
+
+        self.assertEqual(user, self.user)
+        self.assertEqual(key, self.token_key)
+        mock_refresh.assert_not_called()
+        mock_get_user.assert_not_called()
+        mock_cache_set.assert_not_called()
+
+    def test_failed_refresh_does_not_cache_user(self):
+        self.set_token_oauth(expires_in=-1)
+
+        with mock.patch.object(
+                Token, 'refresh_token', autospec=True,
+                side_effect=AuthenticationFailed('Refresh failed')), \
+                mock.patch(
+                    'api.apps_extra.social_core.backends.OauthCacheManager.get_user',
+                    return_value=self.user) as mock_get_user, \
+                mock.patch('api.authentication.cache.set') as mock_cache_set:
+            user, key = self.auth.authenticate_credentials(self.token_key)
+
+        self.assertIsNone(user)
+        self.assertIsNone(key)
+        mock_cache_set.assert_not_called()
+        mock_get_user.assert_not_called()
 
     def test_authenticate_invalid_drycc_token(self):
         """Test authentication with an invalid drycc token"""

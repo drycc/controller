@@ -46,12 +46,14 @@ class DryccOIDC(OpenIdConnectAuth):
 
     def refresh_token(self, refresh_token):
         # Get token URL from OIDC discovery if not already cached
+        key, secret = self.get_key_and_secret()
         return self.get_json(
             self.access_token_url(),
             method='POST',
             data={
                 'grant_type': 'refresh_token',
-                'client_id': self.get_key_and_secret()[0],
+                'client_id': key,
+                'client_secret': secret,
                 'refresh_token': refresh_token,
             },
         )
