@@ -13,6 +13,7 @@ class ReadinessCheckView(APIView):
     """Simple readiness check view to determine DB connection and Migrations."""
     authentication_classes = []
     permission_classes = []
+    throttle_classes = []
     migrations_completed = False
 
     def get(self, request):
@@ -37,6 +38,7 @@ class LivenessCheckView(View):
     Simple liveness check view to determine if the server
     is responding to HTTP requests.
     """
+    throttle_classes = []
 
     def get(self, request):
         return HttpResponse("OK")

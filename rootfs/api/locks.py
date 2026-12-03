@@ -42,12 +42,17 @@ class CacheLock(object):
         cache.delete(self.key)
 
 
+_DEFAULT_OWNER = object()
+
+
 class DeployLock(CacheLock):
 
-    def __init__(self, app_id):
+    def __init__(self, app_id, owner=_DEFAULT_OWNER):
         self.ptypes_key = f"app:deploy:procfile:types:{app_id}"
         self.native_ptypes_key = f"{self.ptypes_key}:native"
+        self.owners_key = f"{self.ptypes_key}:owners"
         super(DeployLock, self).__init__(f"app:deploy:lock:{app_id}")
+        self.owner = self.value if owner is _DEFAULT_OWNER else owner
 
     def locked(self, ptypes):
         redis_cache = _get_redis_cache()
@@ -64,10 +69,11 @@ class DeployLock(CacheLock):
                 locked_ptypes.append(ptype)
         return locked_ptypes
 
-    def acquire(self, ptypes, force=False):
+    def acquire(self, ptypes, force=False, ttl=3600):
         acquired = super(DeployLock, self).acquire()
         if not acquired:
             return False
+        ptypes = list(set(ptypes))
         try:
             redis_cache = _get_redis_cache()
             if redis_cache is not None:
@@ -77,43 +83,95 @@ class DeployLock(CacheLock):
                 value.update(ptype.decode() for ptype in client.smembers(key))
                 if not force and any(ptype in value for ptype in ptypes):
                     return False
+                owner_keys = [
+                    redis_cache.make_key(f"{self.native_ptypes_key}:owners:{ptype}")
+                    for ptype in ptypes
+                ]
                 native_acquired = bool(client.eval(
                     "if ARGV[1] == '0' then "
-                    "for i = 2, #ARGV do "
+                    "for i = 4, #ARGV do "
                     "if redis.call('sismember', KEYS[1], ARGV[i]) == 1 then "
                     "return 0 end end end "
-                    "for i = 2, #ARGV do "
-                    "redis.call('sadd', KEYS[1], ARGV[i]) end "
-                    "redis.call('expire', KEYS[1], 3600) return 1",
-                    1, key, str(int(force)), *set(ptypes)))
+                    "for i = 4, #ARGV do "
+                    "redis.call('sadd', KEYS[1], ARGV[i]) "
+                    "redis.call('sadd', KEYS[i - 2], ARGV[3]) "
+                    "redis.call('expire', KEYS[i - 2], ARGV[2]) end "
+                    "redis.call('expire', KEYS[1], ARGV[2]) return 1",
+                    len(ptypes) + 1, key, *owner_keys,
+                    str(int(force)), str(ttl), self.owner, *ptypes))
                 if native_acquired:
                     value.update(ptypes)
-                    cache.set(self.ptypes_key, list(value), timeout=3600)
+                    cache.set(self.ptypes_key, list(value), timeout=ttl)
                 return native_acquired
             value = cache.get(self.ptypes_key, [])
             if not force and len(self.locked(ptypes)) > 0:
                 return False
+            owners = cache.get(self.owners_key, {})
+            for ptype in ptypes:
+                ptype_owners = set(owners.get(ptype, []))
+                ptype_owners.add(self.owner)
+                owners[ptype] = ptype_owners
             value.extend(ptypes)
             value = list(set(value))
-            cache.set(self.ptypes_key, value, timeout=3600)
+            cache.set(self.owners_key, owners, timeout=ttl)
+            cache.set(self.ptypes_key, value, timeout=ttl)
             return True
         finally:
             super(DeployLock, self).release()
+
+    def _release_redis_ptypes(self, redis_cache, ptypes):
+        key = redis_cache.make_key(self.native_ptypes_key)
+        client = redis_cache._cache.get_client(key, write=True)
+        released = []
+        for ptype in ptypes:
+            if self.owner is None:
+                released.append(ptype)
+                client.srem(key, ptype)
+                continue
+            owner_key = redis_cache.make_key(f"{self.native_ptypes_key}:owners:{ptype}")
+            if client.eval(
+                    "if redis.call('srem', KEYS[2], ARGV[1]) == 0 then return 0 end "
+                    "if redis.call('scard', KEYS[2]) == 0 then "
+                    "redis.call('srem', KEYS[1], ARGV[2]) "
+                    "redis.call('del', KEYS[2]) return 1 end return 0",
+                    2, key, owner_key, self.owner, ptype):
+                released.append(ptype)
+        return released
+
+    def _release_local_ptypes(self, ptypes):
+        owners = cache.get(self.owners_key, {})
+        released = []
+        for ptype in ptypes:
+            if self.owner is None:
+                released.append(ptype)
+                continue
+            ptype_owners = set(owners.get(ptype, []))
+            if self.owner not in ptype_owners:
+                continue
+            ptype_owners.remove(self.owner)
+            if ptype_owners:
+                owners[ptype] = ptype_owners
+            else:
+                owners.pop(ptype, None)
+                released.append(ptype)
+        if released or self.owner is None:
+            cache.set(self.owners_key, owners)
+        return released
 
     def release(self, ptypes):
         acquired = super(DeployLock, self).acquire()
         if not acquired:
             return
+        ptypes = list(ptypes or [])
         try:
             redis_cache = _get_redis_cache()
             if redis_cache is not None:
-                key = redis_cache.make_key(self.native_ptypes_key)
-                client = redis_cache._cache.get_client(key, write=True)
-                if ptypes:
-                    client.srem(key, *ptypes)
+                released = self._release_redis_ptypes(redis_cache, ptypes)
+            else:
+                released = self._release_local_ptypes(ptypes)
             value = cache.get(self.ptypes_key, [])
             if value:
-                for ptype in ptypes:
+                for ptype in released:
                     if ptype in value:
                         value.remove(ptype)
                 cache.set(self.ptypes_key, value)

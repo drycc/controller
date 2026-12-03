@@ -101,6 +101,10 @@ controller/
   logger. It writes the local log before best-effort Celery dispatch; queueing failures are
   logged and never escape into business operations. Quickwit non-success responses are logged
   as warnings, and `send_app_log` deliberately has no automatic retry.
+- `App.deploy()` initializes default limits on that Release's Config for the complete merged
+  structure before gathering individual ptypes. A Config limits save must never emit Usage for
+  another structure ptype whose plan is still missing; rollback must not substitute the latest
+  Config for the historical Release being deployed.
 
 ### Validation Functions
 
@@ -171,6 +175,9 @@ class MyModel(UuidAuditedModel):
 - Queue refresh operations by `(resource type, primary key)` so each resource is refreshed at
   most once per entry-point call. Persist derived Gateway ports and Route parent refs/rules with
   targeted `QuerySet.update()` instead of recursive `save()` calls.
+- Deferred refresh callbacks retain only the App primary key and reload the App after commit.
+  Skip the refresh when it no longer exists so Workspace cascades and App queryset deletes do
+  not execute against deleted TLS and networking rows.
 
 ## View Conventions
 
@@ -179,6 +186,8 @@ class MyModel(UuidAuditedModel):
 - `ModelViewSet` — Standard CRUD
 - `AppFilterViewSet` — App-scoped resources (nested under apps)
 - Views are split into separate files under `api/views/`
+- Readiness and liveness endpoints explicitly set `throttle_classes = []`; shared probe source
+  addresses must not consume the anonymous API throttle bucket.
 
 ### Unified App Permission Entry Points
 
@@ -269,6 +278,12 @@ Instead, they live at top-level endpoints and filter via `?workspace=` query par
 - `POST /v2/addons` with `{"workspace": "myworkspace", ...}` — create in workspace
 
 See `AppViewSet.list()` for the reference pattern.
+
+### Transactional Config Writes
+
+- `ConfigViewSet` create, replacement, and values-ref removal wrap Config persistence, release
+  publication, and Usage outbox enrollment in one `transaction.atomic()` block. A failed publish
+  rolls back both the Config and its outbox rows, and discards their commit callbacks.
 
 ### NO Service Classes
 
@@ -542,6 +557,12 @@ Resources are auto-registered and accessible via `scheduler_client.<plural_name>
   task execution; transaction test cases and autocommit requests need no adapter.
 - Scope reloaded child objects to their reloaded parent, for example
   `Volume.objects.get(pk=volume_id, app=app)`.
+- `Release.deploy()` acquires `DeployLock` inside its post-commit scheduler callback, using the
+  pipeline hard time limit as the lock TTL. The callback passes its owner token to `run_pipeline`
+  and releases the lock if dispatch fails; a rolled-back transaction never acquires it.
+- Pipeline workers release only ptypes held by their owner token. Per-ptype owner sets preserve
+  later holders after TTL expiry and support overlapping force deploys; `CacheLock` continues to
+  use compare-and-delete for the short inner mutation lock.
 
 ## Test Conventions
 

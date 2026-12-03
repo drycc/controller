@@ -5,10 +5,11 @@ import time
 import uuid
 from unittest.mock import patch
 
-from django.core.cache import cache
+from django.core.cache import cache, caches
 from django.test import override_settings
 
 from api.locks import CacheLock, DeployLock
+from api.tasks import run_pipeline
 from api.tests import DryccTestCase
 
 
@@ -68,14 +69,30 @@ class TestLock(DryccTestCase):
         self.assertEqual(lock1.acquire(["task"]), True)
         self.assertEqual(lock2.acquire(["web", "task"]), False)
         lock2.release(["web", "task", "bing"])
-        self.assertEqual(lock1.acquire(["web", "task"]), True)
-        self.assertEqual(lock2.acquire(["web", "task"]), False)
-        self.assertEqual(lock2.acquire(["web", "bing"], True), True)
-        self.assertEqual(lock1.acquire(["web", "bing", "task"]), False)
-        self.assertEqual(lock1.acquire(["web", "bing", "task"], True), True)
-        lock2.release(["web", "bing", "task"])
-        self.assertEqual(lock1.acquire(["web"], True), True)
+        self.assertEqual(lock1.acquire(["web", "task"]), False)
+        lock1.release(["web", "task", "bing"])
+        self.assertEqual(lock2.acquire(["web", "task"]), True)
+        self.assertEqual(lock1.acquire(["web", "task"]), False)
+        self.assertEqual(lock1.acquire(["web", "bing"], True), True)
+        self.assertEqual(lock2.acquire(["web", "bing", "task"]), False)
+        self.assertEqual(lock2.acquire(["web", "bing", "task"], True), True)
         lock1.release(["web", "bing", "task"])
+        self.assertEqual(lock2.acquire(["web"], True), True)
+        lock2.release(["web", "bing", "task"])
+
+    def test_stale_deploy_lock_release_preserves_new_owner(self):
+        app_id = f"test_stale_deploy_{uuid.uuid4().hex}"
+        old_lock = DeployLock(app_id)
+        new_lock = DeployLock(app_id)
+        self.assertTrue(old_lock.acquire(["web"], ttl=1))
+        time.sleep(1.1)
+        self.assertTrue(new_lock.acquire(["web"], ttl=60))
+
+        old_lock.release(["web"])
+
+        self.assertEqual(new_lock.locked(["web"]), ["web"])
+        new_lock.release(["web"])
+        self.assertEqual(new_lock.locked(["web"]), [])
 
     def test_deploy_lock_release_requires_inner_lock(self):
         app_id = f"test_release_busy_{uuid.uuid4().hex}"
@@ -106,6 +123,33 @@ class TestRedisLock(DryccTestCase):
             old_lock.release()
 
         self.assertEqual(cache.get(key), new_lock.value)
+
+    def test_deploy_lock_ttl_covers_pipeline_time_limit(self):
+        app_id = f"test_pipeline_ttl_{uuid.uuid4().hex}"
+        lock = DeployLock(app_id)
+
+        self.assertTrue(lock.acquire(["web"], ttl=run_pipeline.time_limit))
+
+        redis_cache = caches['default']
+        key = redis_cache.make_key(lock.native_ptypes_key)
+        ttl = redis_cache._cache.get_client(key).ttl(key)
+        self.assertGreater(ttl, 3600)
+        self.assertLessEqual(ttl, run_pipeline.time_limit)
+        lock.release(["web"])
+
+    def test_stale_deploy_lock_release_preserves_new_owner(self):
+        app_id = f"test_stale_deploy_redis_{uuid.uuid4().hex}"
+        old_lock = DeployLock(app_id)
+        new_lock = DeployLock(app_id)
+        self.assertTrue(old_lock.acquire(["web"], ttl=1))
+        time.sleep(1.1)
+        self.assertTrue(new_lock.acquire(["web"], ttl=60))
+
+        old_lock.release(["web"])
+
+        self.assertEqual(new_lock.locked(["web"]), ["web"])
+        new_lock.release(["web"])
+        self.assertEqual(new_lock.locked(["web"]), [])
 
     def test_legacy_ptypes_conflict_with_new_acquire(self):
         app_id = f"test_legacy_conflict_{uuid.uuid4().hex}"
@@ -151,7 +195,7 @@ class TestRedisLock(DryccTestCase):
     def test_concurrent_release_and_acquire_do_not_lose_ptypes(self):
         app_id = f"test_concurrent_updates_{uuid.uuid4().hex}"
         lock = DeployLock(app_id)
-        release_lock = DeployLock(app_id)
+        release_lock = DeployLock(app_id, owner=lock.owner)
         acquire_lock = DeployLock(app_id)
         self.assertTrue(lock.acquire(["web"]))
 

@@ -212,12 +212,20 @@ class Release(UuidAuditedModel):
         # diff ptypes
         if not force_deploy and self.app.appsettings_set.latest().autodeploy:
             ptypes = self.diff_ptypes(ptypes)
-        # deploy lock
-        lock = DeployLock(self.app.pk)
-        if not lock.acquire(ptypes, force=force_deploy):
-            raise DryccException(f"{msg}: {lock.locked(ptypes)}")
-        transaction.on_commit(lambda: run_pipeline.delay(
-            str(self.pk), list(ptypes) if ptypes is not None else None, force_deploy))
+        # Acquire the pipeline lock only after the release transaction commits.
+        ptypes = list(ptypes) if ptypes is not None else None
+
+        def schedule_pipeline():
+            lock = DeployLock(self.app.pk)
+            if not lock.acquire(ptypes, force=force_deploy, ttl=run_pipeline.time_limit):
+                raise DryccException(f"{msg}: {lock.locked(ptypes)}")
+            try:
+                run_pipeline.delay(str(self.pk), ptypes, force_deploy, lock.owner)
+            except Exception:
+                lock.release(ptypes)
+                raise
+
+        transaction.on_commit(schedule_pipeline)
 
     @classmethod
     def latest(cls, app, state=None, exclude_pk=None):

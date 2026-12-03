@@ -315,16 +315,17 @@ class LifecycleMixin(AppBaseMixin):
         except KubeException as e:
             raise ServiceUnavailable("Could not create the NetworkPolicy in Kubernetes") from e
 
-    def _set_default_config(self):
+    def _set_default_config(self, config=None):
         """Set default configuration for the app."""
         plan = LimitPlan.get_default()
         limits = {PTYPE_WEB: plan.id, PTYPE_RUN: plan.id}
-        try:
-            config = self.config_set.latest()
-            limits[PTYPE_WEB] = config.limits.get(PTYPE_WEB, plan.id)
-            limits[PTYPE_RUN] = config.limits.get(PTYPE_RUN, plan.id)
-        except Config.DoesNotExist:
-            config = Config.objects.create(app=self, limits=limits)
+        if config is None:
+            try:
+                config = self.config_set.latest()
+            except Config.DoesNotExist:
+                config = Config.objects.create(app=self, limits=limits)
+        limits[PTYPE_WEB] = config.limits.get(PTYPE_WEB, plan.id)
+        limits[PTYPE_RUN] = config.limits.get(PTYPE_RUN, plan.id)
         for ptype in self.ptypes:
             limits[ptype] = config.limits.get(ptype, plan.id)
         if limits != config.limits:
@@ -343,6 +344,7 @@ class DeployMixin(AppBaseMixin):
         self.create()
         prev_release = release.previous()
         self._merge_structure(release, prev_release)
+        self._set_default_config(release.config)
         app_settings = self.appsettings_set.latest()
         volumes = self.volume_set.all()
         deploys = {}
@@ -394,7 +396,7 @@ class DeployMixin(AppBaseMixin):
         app_settings = self.appsettings_set.latest()
         self._mount(user, volume, app_settings, structure=structure)
 
-    def pipeline(self, release, ptypes, force_deploy=False):
+    def pipeline(self, release, ptypes, force_deploy=False, lock_token=None):
         """Execute pipeline for a release."""
         prefix = f"[pipeline] release {release.version_name}"
         try:
@@ -408,7 +410,7 @@ class DeployMixin(AppBaseMixin):
             self._record_pipeline_result(release, ptypes, msg)
             self.log(f"{prefix} pipeline runtime error, {msg}", logging.ERROR)
         finally:
-            DeployLock(self.pk).release(ptypes)
+            DeployLock(self.pk, owner=lock_token).release(ptypes)
             release.save(update_fields=["state", "failed"])
         self.log(f"{prefix} run completed...")
 

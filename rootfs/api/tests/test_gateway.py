@@ -244,8 +244,9 @@ class GatewayTest(BaseGatewayTest):
         with CaptureQueriesContext(connection) as queries:
             Domain.objects.create(app=app, domain='second.example.com', ptype=PTYPE_WEB)
 
-        # Domain.save() contributes BEGIN/INSERT/COMMIT; the app snapshot adds five SELECTs.
-        self.assertLessEqual(len(queries), 8, queries.captured_queries)
+        # Domain.save() contributes BEGIN/INSERT/COMMIT; the deferred App reload adds one
+        # SELECT and the networking snapshot adds five more.
+        self.assertLessEqual(len(queries), 9, queries.captured_queries)
 
     def test_gateway_refresh_queries_tls_and_domains_once(self):
         app = self.create_network(certificate=True)

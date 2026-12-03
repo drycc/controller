@@ -4,7 +4,6 @@
 import hashlib
 import hmac
 import logging
-from functools import partial
 import time
 import urllib.parse
 import uuid
@@ -36,7 +35,14 @@ logger = logging.getLogger(__name__)
 
 
 def _refresh_networking_on_commit(app, **changes):
-    transaction.on_commit(partial(app.refresh_networking, **changes))
+    app_pk = app.pk
+
+    def refresh():
+        current_app = App.objects.select_related('workspace').filter(pk=app_pk).first()
+        if current_app is not None:
+            current_app.refresh_networking(**changes)
+
+    transaction.on_commit(refresh)
 
 
 def _log_instance_created(**kwargs):

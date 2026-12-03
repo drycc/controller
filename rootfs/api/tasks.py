@@ -47,12 +47,14 @@ def scale_app(app_id: str, user_id: int, structure: dict):
 
 
 @shared_task
-def run_pipeline(release_id: str, ptypes: list | None, force_deploy: bool = False):
+def run_pipeline(
+        release_id: str, ptypes: list | None, force_deploy: bool = False,
+        lock_token: str | None = None):
     from api.models.release import Release
 
     try:
         release = Release.objects.get(pk=release_id)
-        release.app.pipeline(release, ptypes, force_deploy)
+        release.app.pipeline(release, ptypes, force_deploy, lock_token=lock_token)
     except Release.DoesNotExist as e:
         logger.warning("run_pipeline: %s", e)
 

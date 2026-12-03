@@ -93,6 +93,14 @@ class TaskTest(DryccTransactionTestCase):
     def assert_task_succeeded(self, result):
         self.assertTrue(result.successful(), result.result)
 
+    def create_deployable_release(self):
+        build = Build.objects.create(
+            app=self.app, image='autotest/example', stack='heroku-18', sha='a' * 40,
+            procfile={'web': 'node server.js'})
+        return Release.objects.create(
+            version=self.app.release_set.latest().version + 1,
+            app=self.app, config=self.app.config_set.latest(), build=build)
+
     def _kube_http_error(self, status_code):
         response = mock.Mock(status_code=status_code, reason='failure')
         response.json.return_value = {}
@@ -126,6 +134,7 @@ class TaskTest(DryccTransactionTestCase):
         self.assertEqual(loaded_release.summary, 'current summary')
         self.assertEqual(ptypes, ['web'])
         self.assertIs(force_deploy, True)
+        self.assertEqual(pipeline.call_args.kwargs, {'lock_token': None})
 
     def test_restart_app_reloads_current_app(self, mock_requests):
         App.objects.filter(id=self.app_id).update(structure={'web': 2})
@@ -259,7 +268,7 @@ class TaskTest(DryccTransactionTestCase):
                 App, 'deploy', autospec=True,
                 side_effect=ServiceUnavailable('scheduler unavailable')) as deploy, \
                 mock.patch.object(App, 'log'):
-            result = run_pipeline.apply(args=(str(release.pk), ['web'], False))
+            result = run_pipeline.apply(args=(str(release.pk), ['web'], False, lock.owner))
 
         self.assert_task_succeeded(result)
         self.assertEqual(deploy.call_count, 1)
@@ -356,8 +365,31 @@ class TaskTest(DryccTransactionTestCase):
                 pipeline_delay.assert_not_called()
 
         pipeline_delay.assert_called_once()
-        release_id, ptypes, force_deploy = pipeline_delay.call_args.args
+        release_id, ptypes, force_deploy, lock_token = pipeline_delay.call_args.args
         self.assertEqual(release_id, str(release.pk))
         self.assertIsInstance(ptypes, list)
         self.assertEqual(set(ptypes), {'web', 'worker'})
         self.assertIs(force_deploy, True)
+        self.assertIsInstance(lock_token, str)
+        self.assertEqual(
+            set(DeployLock(self.app.pk).locked(['web', 'worker'])), {'web', 'worker'})
+
+    def test_release_deploy_rollback_does_not_leave_deploy_lock(self, mock_requests):
+        release = self.create_deployable_release()
+        with mock.patch('api.models.release.run_pipeline.delay') as pipeline_delay:
+            with self.assertRaisesRegex(RuntimeError, 'roll back deploy'):
+                with transaction.atomic():
+                    release.deploy(ptypes={'web'}, force_deploy=True)
+                    raise RuntimeError('roll back deploy')
+
+        pipeline_delay.assert_not_called()
+        self.assertEqual(DeployLock(self.app.pk).locked(['web']), [])
+
+    def test_release_deploy_scheduling_failure_releases_deploy_lock(self, mock_requests):
+        release = self.create_deployable_release()
+        with mock.patch('api.models.release.run_pipeline.delay',
+                        side_effect=RuntimeError('broker unavailable')):
+            with self.assertRaisesRegex(RuntimeError, 'broker unavailable'):
+                release.deploy(ptypes={'web'}, force_deploy=True)
+
+        self.assertEqual(DeployLock(self.app.pk).locked(['web']), [])

@@ -15,15 +15,20 @@ import time
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db import transaction
 from django.test.utils import override_settings
 from kombu.exceptions import OperationalError
 
 from api.models.app import App
 from api.models.base import PTYPE_WEB
+from api.models.build import Build
+from api.models.config import Config
 from api.models.domain import Domain
 from api.models.gateway import Gateway, Route
+from api.models.release import Release
 from api.models.service import Service
 from api.models.workspace import Workspace, WorkspaceMember
+from api.models.usage import UsageOutbox
 from scheduler import KubeException, KubeHTTPException
 
 from api.exceptions import DryccException, ServiceUnavailable
@@ -169,6 +174,41 @@ class AppTest(DryccTestCase):
 
         self.assertEqual(response.status_code, 204, response.data)
         refresh.assert_not_called()
+
+    def test_workspace_cascade_delete_skips_networking_refresh(self, mock_requests):
+        workspace_id = self._ensure_workspace_admin('delete-workspace')
+        app = App.objects.get(id=self.create_app(workspace=workspace_id))
+        Domain.objects.create(app=app, domain='workspace-delete.example.com', ptype=PTYPE_WEB)
+        Service.objects.create(
+            app=app, name='backend', ptype=PTYPE_WEB,
+            ports=[{
+                'name': 'tcp-5000', 'port': 5000, 'protocol': 'TCP', 'targetPort': 5000,
+            }],
+        )
+
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            with transaction.atomic():
+                Workspace.objects.get(id=workspace_id).delete()
+
+        self.assertGreater(len(callbacks), 0)
+        self.assertFalse(App.objects.filter(pk=app.pk).exists())
+
+    def test_app_queryset_delete_skips_networking_refresh(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        Domain.objects.create(app=app, domain='queryset-delete.example.com', ptype=PTYPE_WEB)
+        Service.objects.create(
+            app=app, name='backend', ptype=PTYPE_WEB,
+            ports=[{
+                'name': 'tcp-5000', 'port': 5000, 'protocol': 'TCP', 'targetPort': 5000,
+            }],
+        )
+
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            with transaction.atomic():
+                App.objects.filter(pk=app.pk).delete()
+
+        self.assertGreater(len(callbacks), 0)
+        self.assertFalse(App.objects.filter(pk=app.pk).exists())
 
     def test_app_name_length(self, mock_requests):
         """
@@ -867,6 +907,50 @@ class AppTest(DryccTestCase):
                 'WORKFLOW_RELEASE_CREATED_AT': str(time_created.strftime(
                     settings.DRYCC_DATETIME_FORMAT))
             })
+
+    def test_deploy_initializes_all_new_ptype_limits_before_usage(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        build = Build.objects.create(
+            app=app, image='autotest/example', stack='heroku-18', sha='a' * 40,
+            procfile={'worker-one': 'node worker.js', 'worker-two': 'node worker.js'})
+        release = Release.objects.create(
+            version=2, app=app, config=app.config_set.latest(), build=build)
+
+        with self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'), \
+                mock.patch('api.clients.PassportAPI.headers',
+                           new_callable=mock.PropertyMock, return_value={}), \
+                mock.patch('api.tasks.send_usage.delay'), \
+                mock.patch.object(App, '_deploy', autospec=True), \
+                mock.patch.object(App, 'clean'), \
+                mock.patch.object(Release, 'clean'):
+            app.deploy(release)
+
+        events = list(UsageOutbox.objects.values_list('payload', flat=True))
+        self.assertEqual(
+            {event['kwargs']['ptype'] for event in events}, {'worker-one', 'worker-two'})
+        self.assertTrue(all(event['name'] for event in events))
+        release.config.refresh_from_db()
+        self.assertEqual(
+            set(release.config.limits), {'web', 'run', 'worker-one', 'worker-two'})
+
+    def test_deploy_preserves_historical_release_config(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        original_config = app.config_set.latest()
+        build = Build.objects.create(
+            app=app, image='autotest/example', stack='heroku-18', sha='a' * 40,
+            procfile={'web': 'node server.js'})
+        release = Release.objects.create(
+            version=2, app=app, config=original_config, build=build)
+        Config.objects.create(
+            app=app, values=[{'name': 'LATEST_ONLY', 'value': 'true', 'group': 'global'}])
+
+        with mock.patch.object(App, '_deploy', autospec=True), \
+                mock.patch.object(App, 'clean'), \
+                mock.patch.object(Release, 'clean'):
+            app.deploy(release)
+
+        self.assertEqual(release.config.pk, original_config.pk)
+        self.assertEqual(release.config.values, [])
 
     def test_gather_app_settings(self, mock_requests):
         app = App.objects.create(workspace=Workspace.objects.get(id=self.workspace_id))
