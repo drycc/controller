@@ -1,6 +1,7 @@
 """
 Pod and event views.
 """
+from django.db import transaction
 from rest_framework import status
 from rest_framework.response import Response
 
@@ -31,10 +32,13 @@ class PodViewSet(AppFilterViewSet):
         return Response(pagination, status=status.HTTP_200_OK)
 
     def destroy(self, request, **kwargs):
-        pod_names = request.data.get("pod_ids")
-        pod_names = pod_names.split(",")
+        app_id = self.get_app().id
+        input_serializer = serializers.PodDeleteSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        pod_names = input_serializer.validated_data['pod_ids'].split(",")
         for pod_name in set(pod_names):
-            delete_pod.delay(self.get_app(), **{"pod_name": pod_name})
+            transaction.on_commit(
+                lambda pod_name=pod_name: delete_pod.delay(app_id, pod_name))
         return Response(status=status.HTTP_200_OK)
 
 
@@ -64,7 +68,8 @@ class PtypeViewSet(AppFilterViewSet):
             [ptype for ptype in request.data.get("ptypes", "").split(",") if ptype])
         ptypes = app.check_ptypes(ptypes)
         for ptype in set(ptypes):
-            restart_app.delay(app, **{"type": ptype})
+            transaction.on_commit(
+                lambda ptype=ptype: restart_app.delay(app.id, ptype))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def clean(self, request, *args, **kwargs):
@@ -73,16 +78,13 @@ class PtypeViewSet(AppFilterViewSet):
             [ptype for ptype in request.data.get("ptypes", "").split(",") if ptype])
         if not ptypes:
             raise DryccException("ptypes is a required field")
-        latest_ptypes = [k for k, v in app.structure.items() if v != 0]
-        not_allow = [ptype for ptype in ptypes if ptype in latest_ptypes]
-        if not_allow:
-            raise DryccException(f'ptype {",".join(not_allow)} should not garbage.')
-        app.clean(ptypes=ptypes)
+        app.clean_ptypes(ptypes)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def scale(self, request, **kwargs):
         app = self.get_app()
-        scale_app.delay(app, request.user, request.data)
+        transaction.on_commit(
+            lambda: scale_app.delay(app.id, request.user.id, request.data))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

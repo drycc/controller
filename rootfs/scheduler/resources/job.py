@@ -1,5 +1,4 @@
 from scheduler.resources import Resource
-from scheduler.exceptions import KubeHTTPException
 
 
 class Job(Resource):
@@ -35,11 +34,10 @@ class Job(Resource):
         manifest['spec']['template'] = self.pod.manifest(namespace, name, image, **pod_kwargs)
         return manifest
 
-    def create(self, namespace, name, **kwargs):
+    def create(self, namespace, name, ignore_exception=False, **kwargs):
         data = self.manifest(namespace, name, **kwargs)
-        url = self.api("/namespaces/{}/jobs", namespace)
+        url = self._resource_url(namespace, 'jobs')
         response = self.http_post(url, json=data)
-
-        if not kwargs.get('ignore_exception', False) and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, "create Job {}".format(namespace))
+        self._raise_for_status(
+            response, ignore_exception, 'create Job "{}" in Namespace "{}"', name, namespace)
         return response

@@ -6,21 +6,21 @@ class AddonClass(Resource):
     api_prefix = 'apis'
     api_version = 'addons.drycc.cc/v1'
     short_name = 'addonclasses'
+    resource_name = 'addonclasses'
+    plural_kind = 'AddonClasses'
 
-    def get(self, name=None, ignore_exception=True):
-        url = "/addonclasses"
-        args = []
-        if name is not None:
-            args.append(name)
-            url += "/{}"
-            message = 'get AddonClass "{}"'
-        else:
-            message = 'get AddonClasses'
-        url = self.api(url, *args)
-        response = self.http_get(url)
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, message, *args)
+    def get(self, name=None, ignore_exception=True, **kwargs):
+        url = self._resource_url(None, 'addonclasses', name)
+        message, args = self._resource_message('get', None, name)
+        params = self.query_params(**kwargs) if kwargs else None
+        response = self.http_get(url, params=params)
+        self._raise_for_status(response, ignore_exception, message, *args)
         return response
+
+    def delete(self, name, ignore_exception=False, **kwargs):
+        url = self._resource_url(None, 'addonclasses', name)
+        message, args = self._resource_message('delete', None, name)
+        return self._delete_response(url, ignore_exception, message, *args)
 
 
 class AddonResource(Resource):

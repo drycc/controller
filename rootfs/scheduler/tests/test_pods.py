@@ -61,6 +61,14 @@ class PodsTest(TestCase):
         data = response.json()
         self.assertEqual(response.status_code, 200, data)
 
+    def test_delete_past_grace_period_returns_response(self):
+        """A pod already past its graceful period still returns the delete
+        response from the wait loop instead of None."""
+        name = self.create()
+        with mock.patch('scheduler.resources.pod.Pod.deleted', return_value=True):
+            response = self.scheduler.pod.delete(self.namespace, name)
+        self.assertEqual(response.status_code, 200, response.json())
+
     def test_get_pods(self):
         # test success
         name = self.create()

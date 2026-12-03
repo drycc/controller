@@ -20,10 +20,14 @@ controller/
       exceptions.py         # Custom exception classes
       urls.py               # URL routing
       viewsets.py           # Base ViewSet classes
-      utils.py              # Helper functions
+      utils.py              # HTTP, logging, scheduler factory, and task helpers
+      validators.py         # Reusable model/serializer validators
+      locks.py              # Cache-backed application and deployment locks
+      usage.py              # Canonical Usage events and transactional outbox delivery
       tasks.py              # Celery tasks
     scheduler/              # Kubernetes API client
       __init__.py           # KubeHTTPClient (base HTTP layer)
+      datautils.py          # Django-independent nested data helpers
       drycc/                # Drycc-specific operations built on the K8s client
         archiver.py         # Namespace Deployment/StatefulSet/HPA archive + restore
       resources/            # K8s resource implementations
@@ -93,6 +97,25 @@ controller/
 - `scheduler` property — Returns `get_scheduler(metadata={...})` with labels/annotations. Use this for all K8s operations.
 - Helper methods prefixed with `_` (private).
 - Business logic methods as instance methods on the model (NO separate Service classes).
+- Post-commit model callbacks that provision Kubernetes resources capture the model primary key,
+  reload the committed row, and skip provisioning when it was deleted in the same transaction.
+  If a post-commit Kubernetes update fails after a user edit was persisted, restore the affected
+  fields to their pre-save values with a targeted `QuerySet.update()` so the same request can retry.
+  Delete unprovisioned new rows when creation fails, and enroll create Usage only after successful
+  provisioning. Log compensation failures without replacing the original provisioning error.
+  Usage enrollment failures after successful provisioning are logged without failing creation;
+  the periodic full-upload commands enroll the missed usage on their next run. Certificate Secret
+  deletion rechecks committed Domain references using the captured certificate
+  primary key. Usage outbox delivery uses `transaction.on_commit(..., robust=True)` so broker
+  failures do not prevent later provisioning callbacks; the recovery command retries delivery.
+- App-scoped model `log()` methods delegate to `api.utils.log_app_message` with their module
+  logger. It writes the local log before best-effort Celery dispatch; queueing failures are
+  logged and never escape into business operations. Quickwit non-success responses are logged
+  as warnings, and `send_app_log` deliberately has no automatic retry.
+- `App.deploy()` initializes default limits on that Release's Config for the complete merged
+  structure before gathering individual ptypes. A Config limits save must never emit Usage for
+  another structure ptype whose plan is still missing; rollback must not substitute the latest
+  Config for the historical Release being deployed.
 
 ### Validation Functions
 
@@ -150,6 +173,30 @@ class MyModel(UuidAuditedModel):
   Legacy `app.id` / `app.id-ptype` names belong only to data migration and the
   system-managed default web Service (`name=app.id`).
 
+### App Networking Refresh
+
+- `App.refresh_networking()` is the single entry point for signal-driven TLS, certificate,
+  Gateway, and Route synchronization. Signals declare the changed resource categories and
+  schedule the refresh with `transaction.on_commit()`; they must not save related resources
+  to orchestrate refreshes or expose uncommitted state to Kubernetes. Django `TestCase`
+  tests use `captureOnCommitCallbacks(execute=True)` when they depend on these refreshes.
+- The entry point loads one snapshot of TLS, Domains with Certificates, Services, Gateways, and
+  Routes. Networking model methods consume the matching `networking_*` properties so listener
+  and route rendering does not repeat relation queries.
+- Queue refresh operations by `(resource type, primary key)` so each resource is refreshed at
+  most once per entry-point call. Persist derived Gateway ports and Route parent refs/rules with
+  targeted `QuerySet.update()` instead of recursive `save()` calls.
+- Deferred refresh callbacks retain only the App primary key and reload the App after commit.
+  Skip the refresh when it no longer exists so Workspace cascades and App queryset deletes do
+  not execute against deleted TLS and networking rows. Failed TLS updates and Domain creates
+  compensate their persisted rows so the identical request retries the refresh. Domain/Gateway
+  deletes cannot be replayed; log their refresh failure and let `load_db_state_to_k8s` reconcile
+  the remaining committed rows.
+- `AppSettings.save()` registers one ordered post-commit callback for routable networking and
+  autoscale changes. Routable failures also restore derived Route fields. Each operation has its
+  own compensation, and one failure must not prevent the other operation from running. Do not
+  split these into signal/model callbacks or hide the first error with `robust=True`.
+
 ## View Conventions
 
 ### Base Classes
@@ -157,6 +204,8 @@ class MyModel(UuidAuditedModel):
 - `ModelViewSet` — Standard CRUD
 - `AppFilterViewSet` — App-scoped resources (nested under apps)
 - Views are split into separate files under `api/views/`
+- Readiness and liveness endpoints explicitly set `throttle_classes = []`; shared probe source
+  addresses must not consume the anonymous API throttle bucket.
 
 ### Unified App Permission Entry Points
 
@@ -248,6 +297,13 @@ Instead, they live at top-level endpoints and filter via `?workspace=` query par
 
 See `AppViewSet.list()` for the reference pattern.
 
+### Transactional Config Writes
+
+- `Config.publish()` wraps Config persistence, release publication, and Usage outbox enrollment in
+  one `transaction.atomic()` block for create, replacement, and values-ref removal. Its
+  `Release.pipeline_lock()` context is entered before that block. A failed publish rolls back both
+  the Config and its outbox rows, and discards their commit callbacks.
+
 ### NO Service Classes
 
 All business logic goes on the model itself. The view calls model methods directly.
@@ -262,6 +318,18 @@ This is the established pattern — see `App.create()`, `App.delete()`, etc.
   archived App and invalid archive/unarchive transitions
 - `PermissionDenied("message")` — 403 status
 - `get_object_or_404()` — 404 status
+
+All handled HTTP errors use the public `{"error": {"code", "message", "details"?}}`
+envelope from `api.exceptions.custom_exception_handler`; DRF `detail` and bare field-error
+objects are converted there. `KubeHTTPException` 404/409 responses become `NotFound`/`Conflict`,
+5xx responses and scheduler `KubeException` connection failures become `ServiceUnavailable`; other
+Kubernetes HTTP statuses remain internal errors. Views must not collapse all scheduler failures
+into 404 or silently turn failed list requests into empty results.
+
+Custom write actions use dedicated input serializers with `is_valid(raise_exception=True)` instead
+of hand-written indexing, splitting, or numeric conversion. Raw JSON/NDJSON boundaries explicitly
+translate decoding, JSON syntax, container-type, and required-field failures to the same 400
+validation envelope; plain Django proxy views return that envelope through `JsonResponse`.
 
 **DO NOT** create domain-specific exception classes (e.g., `AddonNotFound`). Use `DryccException` with descriptive messages.
 
@@ -362,6 +430,10 @@ re_path(r'^workspaces/(?P<id>[-_\w]+)/members/?$',
 - Flat resources filter via `?workspace=` query param
 
 ## Scheduler / K8s Conventions
+
+- The scheduler must not import `api.*`. Shared Django-independent data helpers live in
+  `scheduler/datautils.py`. Application log delivery is injected by `api.utils.get_scheduler()`
+  through `app_log_handler`; keep Quickwit and Django concerns out of the scheduler client.
 
 ### Resource Pattern
 
@@ -492,6 +564,31 @@ Resources are auto-registered and accessible via `scheduler_client.<plural_name>
 - Numbered sequentially: `0033_xxx.py`
 - If `makemigrations` fails due to serialization issues (e.g., complex validators), write the migration manually
 - Dependencies: `('api', '0032_previous')`
+
+## Celery Tasks
+
+- Model-backed task payloads contain JSON-compatible IDs and scalars, never Django model
+  instances. Reload models inside the worker so execution uses current database state, and
+  handle reload `DoesNotExist` as a logged terminal outcome rather than a retryable failure.
+- Producers schedule model-backed work with `transaction.on_commit(lambda: task.delay(...))`.
+  Convert sets to lists before dispatch and bind loop variables used by delayed lambdas. In a
+  Django `TestCase`, use `captureOnCommitCallbacks(execute=True)` when the test relies on eager
+  task execution; transaction test cases and autocommit requests need no adapter.
+- Scope reloaded child objects to their reloaded parent, for example
+  `Volume.objects.get(pk=volume_id, app=app)`.
+- `Release.pipeline_lock()` acquires `DeployLock` before the caller's atomic transaction, using the
+  pipeline hard time limit as the lock TTL, and releases owned ptypes if that outer transaction
+  rolls back. Config publication, Build release creation, selected deploys, and rollback enter this
+  context around their full transaction so conflicts precede persisted changes. `Release.deploy()`
+  persists `deployed_ptypes` and registers only Celery dispatch with `on_commit`; dispatch failure
+  also releases the lock. Dispatches include both Release and App primary keys plus the owner token.
+  A worker whose Release disappeared releases its owned ptypes; legacy messages without an App
+  primary key remain terminal and leave any unknown lock to its normal TTL.
+- Pipeline workers release only ptypes held by their owner token. Per-ptype owner sets preserve
+  later holders after TTL expiry and support overlapping force deploys; `CacheLock` continues to
+  use compare-and-delete for the short inner mutation lock. Local-cache releases do not rewrite
+  unchanged state and preserve the remaining TTL on partial releases. Deployment callbacks do not
+  perform additional non-owner unlocks; the pipeline's owner-aware finalizer releases the ptypes.
 
 ## Test Conventions
 
@@ -646,6 +743,29 @@ logger = logging.getLogger(__name__)
 | `DRYCC_WORKSPACE_MAX_APPS` | `10` | Max Apps per Workspace; zero disables the limit |
 | `DRYCC_RESOURCE_QUOTA_TEMPLATE` | `{}` | Django template for the managed App ResourceQuota |
 | `DRYCC_RESOURCE_QUOTA_TEMPLATE_PATH` | `/etc/controller/resource-quota-template.json` | ResourceQuota template file |
+| `DRYCC_DATABASE_REPLICA_URL` | unset | Optional replica DB connection string |
+| `DRYCC_DATABASE_ROUTERS` | unset | Comma-separated Django DB routers |
+
+## Database Read/Write Splitting
+
+- `DRYCC_DATABASE_REPLICA_URL` (optional env) adds the `replica` connection in
+  `api/settings/production.py`; without it only `default` exists and every query
+  uses the primary.
+- `DATABASE_ROUTERS` is populated from the comma-separated `DRYCC_DATABASE_ROUTERS`
+  env var. Set `api.routers.DefaultReplicaRouter` to enable read/write splitting.
+- `DefaultReplicaRouter` (`api/routers.py`) sends reads to `replica` and writes to
+  `default`. A per-model, thread/coroutine-local tracker pins a model to `default`
+  after its first write in that execution context, so later reads of the same model
+  keep read-your-writes consistency despite replica lag.
+- Chart wiring: `controller.envs` injects `DRYCC_DATABASE_REPLICA_URL` when
+  `databaseReplicaUrl` is set. Only `controller-job.envs` additionally injects
+  `DRYCC_DATABASE_ROUTERS=api.routers.DefaultReplicaRouter`, so the hourly/daily
+  CronJobs (full-table usage scans, `load_db_state_to_k8s`) read from the replica
+  while API, Celery, metric, and mutate workloads always use the primary.
+- The specialized env helpers (`controller-job.envs`, `controller-api.envs`,
+  `controller-metric.envs`, `controller-mutate.envs`) already include
+  `controller.envs`. Reference only the specialized helper — including both emits a
+  duplicate `env:` key that YAML last-wins shadowing discards.
 
 ## App ResourceQuota
 

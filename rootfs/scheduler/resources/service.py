@@ -32,53 +32,24 @@ class Service(Resource):
             data["spec"]["selector"]['type'] = kwargs.get("ptype")
         return data
 
-    def get(self, namespace, name=None, **kwargs):
-        """
-        Fetch a single Service or a list
-        """
-        url = '/namespaces/{}/services'
-        args = [namespace]
-        if name is not None:
-            args.append(name)
-            url += '/{}'
-            message = 'get Service "{}" in Namespace "{}"'
-        else:
-            message = 'get Services in Namespace "{}"'
-
-        url = self.api(url, *args)
-        response = self.http_get(url, params=self.query_params(**kwargs))
-        if self.unhealthy(response.status_code):
-            args.reverse()  # error msg is in reverse order
-            raise KubeHTTPException(response, message, *args)
-
-        return response
-
-    def create(self, namespace, name, **kwargs):
+    def create(self, namespace, name, ignore_exception=False, **kwargs):
         data = self.manifest(namespace, name, **kwargs)
-        url = self.api("/namespaces/{}/services", namespace)
+        url = self._resource_url(namespace, 'services')
         response = self.http_post(url, json=data)
-        if self.unhealthy(response.status_code):
-            raise KubeHTTPException(
-                response,
-                'create Service "{}" in Namespace "{}"', namespace, namespace
-            )
-
+        self._raise_for_status(
+            response, ignore_exception, 'create Service "{}" in Namespace "{}"',
+            name, namespace)
         return response
 
-    def patch(self, namespace, name, **kwargs):
-        url = self.api("/namespaces/{}/services/{}", namespace, name)
+    def patch(self, namespace, name, ignore_exception=False, **kwargs):
+        url = self._resource_url(namespace, 'services', name)
         if 'data' in kwargs:
             data = kwargs['data']
         else:
             data = self.manifest(namespace, name, **kwargs)
-        response = self.http_patch(
-            url,
-            json=data,
-            headers={"Content-Type": "application/merge-patch+json"}
-        )
-        if not kwargs.get('ignore_exception', False) and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, "patch svc {}".format(namespace))
-        return response
+        return self._merge_patch(
+            url, data, ignore_exception, 'patch Service "{}" in Namespace "{}"',
+            name, namespace)
 
     def update(self, namespace, name, **kwargs):
         data = kwargs.get('data')
@@ -88,17 +59,6 @@ class Service(Resource):
             raise KubeHTTPException(
                 response,
                 'update Service "{}" in Namespace "{}"', namespace, name
-            )
-
-        return response
-
-    def delete(self, namespace, name, **kwargs):
-        url = self.api("/namespaces/{}/services/{}", namespace, name)
-        response = self.http_delete(url)
-        if not kwargs.get('ignore_exception', False) and self.unhealthy(response.status_code):
-            raise KubeHTTPException(
-                response,
-                'delete Service "{}" in Namespace "{}"', name, namespace
             )
 
         return response

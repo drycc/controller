@@ -1,5 +1,4 @@
 import copy
-from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 import json
 import random
@@ -13,6 +12,7 @@ import uuid
 from zlib import adler32
 
 from scheduler import KubeHTTPClient
+from scheduler.datautils import jsonpath
 from scheduler.exceptions import KubeHTTPException
 
 from django.conf import settings
@@ -565,6 +565,11 @@ def update_deployment_status(namespaced_url, url, deployment, rs):
     cache.set(url, deployment, None)
 
 
+def _matches_fields(item, fields):
+    return all(
+        jsonpath(item, field) == value for field, value in fields.items())
+
+
 def filter_data(filters, path):
     data = []
     rows = cache.get(path, [])
@@ -605,6 +610,9 @@ def filter_data(filters, path):
             ):
                 add = False
                 continue
+
+        # Do extra filtering based on fieldSelector
+        add = add and _matches_fields(item, filters.get('fields', {}))
 
         if add:
             data.append(item)
@@ -1106,67 +1114,15 @@ def session():
 
 
 class MockSchedulerClient(KubeHTTPClient):
-    def __init__(self, url, k8s_api_verify_tls=True, metadata=None):
-        self.url = url
-        self.k8s_api_verify_tls = k8s_api_verify_tls
+    def __init__(self, url, k8s_api_verify_tls=True, metadata=None, app_log_handler=None):
+        super().__init__(url, k8s_api_verify_tls, metadata, app_log_handler)
         self._session = session()
-        self.metadata = {} if metadata is None else metadata
-
-        from scheduler.resources import Resource
-        KubeHTTPClient.resource_mapping = OrderedDict()
-        for res in Resource:
-            name = str(res.__name__).lower()
-            component = name + 's'
-            if component in self.resource_mapping:
-                continue
-            self.resource_mapping[component] = ''
-            resource_instance = res(self)
-            self.resource_mapping[component] = resource_instance
-            self.resource_mapping[name] = component
-            if res.short_name is not None:
-                self.resource_mapping[str(res.short_name).lower()] = component
 
         # Final injection pass for any resources
         self._inject_session_to_resources()
 
         # set version data
         cache.set('version', {'major': '1', 'minor': '3'}, None)
-
-        # Pre-seed data that is assumed to otherwise be there
-        try:
-            self.ns.get('drycc')
-        except KubeHTTPException:
-            self.ns.create('drycc')
-
-        try:
-            self.secret.get('drycc', 'objectstorage-keyfile')
-        except KubeHTTPException:
-            secrets = {
-                'access-key-id': 'i am a key',
-                'access-secret-key': 'i am a secret'
-            }
-            self.secret.create('drycc', 'objectstorage-keyfile', secrets)
-
-        try:
-            self.secret.get('drycc', 'controller-creds')
-        except KubeHTTPException:
-            secrets = {
-                'registry-host': '',
-                'registry-username': 'test',
-                'registry-password': 'test',
-            }
-            self.secret.create('drycc', 'controller-creds', secrets)
-
-        try:
-            self.ns.get('duplicate')
-        except KubeHTTPException:
-            self.ns.create('duplicate')
-        # node
-        self._setup_node()
-        # daemonset
-        self._setup_daemonset()
-        # statefulset
-        self._setup_statefulset()
 
     def _inject_session_to_resources(self):
         """Inject _session into every Resource instance in resource_mapping."""
@@ -1188,7 +1144,7 @@ class MockSchedulerClient(KubeHTTPClient):
                 'access-key-id': 'i am a key',
                 'access-secret-key': 'i am a secret'
             }
-            self.secret.create('drycc', 'objectstorage-keyfile', secrets)
+            self.secret.create('drycc', 'objectstorage-keyfile', data=secrets)
 
         try:
             self.secret.get('drycc', 'controller-creds')
@@ -1198,7 +1154,7 @@ class MockSchedulerClient(KubeHTTPClient):
                 'registry-username': 'test',
                 'registry-password': 'test',
             }
-            self.secret.create('drycc', 'controller-creds', secrets)
+            self.secret.create('drycc', 'controller-creds', data=secrets)
 
         try:
             self.ns.get('duplicate')

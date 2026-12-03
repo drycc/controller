@@ -34,7 +34,7 @@ spec:
             {{- include "controller-job.envs" . | indent 12 }}
           containers:
           - image: {{.Values.imageRegistry}}/{{.Values.imageOrg}}/controller:{{.Values.imageTag}}
-            imagePullPolicy: {{.Values.pull_policy}}
+            imagePullPolicy: {{.Values.imagePullPolicy}}
             name: drycc-controller-clearsocial
             {{- if .Values.diagnosticMode.enabled }}
             command: {{- include "common.tplvalues.render" (dict "value" .Values.diagnosticMode.command "context" $) | nindent 14 }}
@@ -45,7 +45,6 @@ spec:
             - -c
             - python -u /workspace/manage.py clearsocial
             {{- end }}
-            {{- include "controller.envs" . | indent 12 }}
             {{- include "controller-job.envs" . | indent 12 }}
             volumeMounts:
             - name: controller-config
@@ -63,7 +62,6 @@ spec:
               - -c
               - python /workspace/manage.py load_db_state_to_k8s
             {{- end }}
-            {{- include "controller.envs" . | indent 12 }}
             {{- include "controller-job.envs" . | indent 12 }}
             volumeMounts:
             - name: controller-config

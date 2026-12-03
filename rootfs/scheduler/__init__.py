@@ -11,17 +11,24 @@ from packaging.version import Version, parse
 from requests_toolbelt import user_agent
 from urllib.parse import urljoin
 
-from api import utils, __version__ as drycc_version
+from drycc import __version__ as drycc_version
+from scheduler.datautils import dict_merge
 from scheduler.exceptions import KubeException, KubeHTTPException
 
 
 logger = logging.getLogger(__name__)
 
 
-def _create_k8s_session(k8s_api_verify_tls):
-    """Create a new requests.Session configured for the Kubernetes API."""
+def get_serviceaccount_credentials():
+    """Load the token and CA certificate path for the in-cluster Kubernetes API."""
     with open('/var/run/secrets/kubernetes.io/serviceaccount/token') as token_file:
         token = token_file.read().strip("\r\n\t")
+    return token, '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt'
+
+
+def _create_k8s_session(k8s_api_verify_tls):
+    """Create a new requests.Session configured for the Kubernetes API."""
+    token, ca_cert = get_serviceaccount_credentials()
     session = requests.Session()
     session.headers = {
         'Authorization': 'Bearer ' + token,
@@ -29,7 +36,7 @@ def _create_k8s_session(k8s_api_verify_tls):
         'User-Agent': user_agent('Drycc Controller', drycc_version)
     }
     if k8s_api_verify_tls:
-        session.verify = '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt'
+        session.verify = ca_cert
     else:
         session.verify = False
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -43,15 +50,16 @@ class KubeHTTPClient(object):
     DATETIME_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
     resource_mapping = OrderedDict()
 
-    def __init__(self, url, k8s_api_verify_tls=True, metadata=None):
+    def __init__(self, url, k8s_api_verify_tls=True, metadata=None, app_log_handler=None):
         self.url = url
         self.k8s_api_verify_tls = k8s_api_verify_tls
         self._session = None
         self.metadata = {} if metadata is None else metadata
+        self.app_log_handler = app_log_handler
 
         # map the various k8s Resources to an internal property
         from scheduler.resources import Resource  # lazy load
-        KubeHTTPClient.resource_mapping = OrderedDict()
+        self.resource_mapping = OrderedDict()
         for res in Resource:
             name = str(res.__name__).lower()  # singular
             component = name + 's'  # make plural
@@ -150,8 +158,7 @@ class KubeHTTPClient(object):
 
         return query
 
-    @staticmethod
-    def log(namespace, message, level=logging.INFO):
+    def log(self, namespace, message, level=logging.INFO):
         """Logs a message in the context of this application.
 
         This prefixes log messages with a namespace "tag".
@@ -159,7 +166,8 @@ class KubeHTTPClient(object):
         sort like releasing or scaling, will be considered as "belonging" to the application
         instead of the controller and will be handled accordingly.
         """
-        utils.send_app_log(namespace, message, level)
+        if self.app_log_handler is not None:
+            self.app_log_handler(namespace, message, level)
         logger.log(level, "[{}]: {}".format(namespace, message))
 
     def _request(self, method, path, **kwargs):
@@ -185,7 +193,7 @@ class KubeHTTPClient(object):
     def _merge_metadata(self, json_body):
         """Merge instance metadata into the JSON body (mutates json_body in place)."""
         if json_body is not None and "metadata" in json_body and self.metadata:
-            json_body["metadata"] = utils.dict_merge(json_body["metadata"], self.metadata)
+            json_body["metadata"] = dict_merge(json_body["metadata"], self.metadata)
         return json_body
 
     def http_post(self, path, json=None, **kwargs):

@@ -3,11 +3,11 @@ import logging
 from django.db import models
 from django.db import transaction
 from django.contrib.auth import get_user_model
-from api.tasks import send_app_log
+from api.utils import log_app_message
 from api.exceptions import AlreadyExists
 from api.exceptions import ServiceUnavailable
-from scheduler import KubeException
-from .base import UuidAuditedModel
+from scheduler import KubeException, KubeHTTPException
+from .base import UuidAuditedModel, handle_k8s_upsert_error
 
 
 User = get_user_model()
@@ -38,8 +38,7 @@ class TLS(UuidAuditedModel):
         as "belonging" to the application instead of the controller and will be handled
         accordingly.
         """
-        send_app_log.delay(self.app.id, message, level)
-        logger.log(level, "[{}]: {}".format(self.app.id, message))
+        log_app_message(logger, self.app.id, message, level)
 
     @property
     def events(self):
@@ -84,14 +83,15 @@ class TLS(UuidAuditedModel):
                     "kind": "Gateway",
                     "name": gateway.name,
                 }
-                for gateway in self.app.gateway_set.all()
+                for gateway in self.app.networking_gateways
             ]
             try:
                 version = self.scheduler.issuer.get(
                     namespace, name, ignore_exception=False).json()["metadata"]["resourceVersion"]
                 data.update({"version": version})
                 self.scheduler.issuer.put(namespace, name, **data)
-            except KubeException:
+            except KubeException as e:
+                handle_k8s_upsert_error(e)
                 self.scheduler.issuer.create(namespace, name, **data)
         except KubeException as e:
             raise ServiceUnavailable('Kubernetes issuer could not be created') from e
@@ -99,17 +99,21 @@ class TLS(UuidAuditedModel):
     def refresh_certificate_to_k8s(self):
         namespace, name = self.app.id, f"{self.app.id}-auto-tls"
         if self.certs_auto_enabled:
-            hosts = [domain.domain for domain in self.app.domain_set.all()]
+            hosts = [domain.domain for domain in self.app.networking_domains]
             if len(hosts) > 0:
                 response = self.scheduler.certificate.get(namespace, name)
                 if response.status_code == 200:
                     data = response.json()
                     version = data["metadata"]["resourceVersion"]
-                    self.scheduler.certificate.put(namespace, name, hosts, version)
-                else:
+                    self.scheduler.certificate.put(
+                        namespace, name, hosts=hosts, version=version)
+                elif response.status_code == 404:
                     self.log(
                         "certificate {} does not exist".format(namespace), level=logging.INFO)
-                    self.scheduler.certificate.create(namespace, name, hosts)
+                    self.scheduler.certificate.create(namespace, name, hosts=hosts)
+                else:
+                    raise KubeHTTPException(
+                        response, 'get Certificate "{}" in Namespace "{}"', name, namespace)
             else:
                 self.log("skip creating certificate, no domain name set", logging.WARNING)
         else:
@@ -140,6 +144,7 @@ class TLS(UuidAuditedModel):
                     raise AlreadyExists(
                         "{} changed nothing".format(self.app.workspace.id))
                 self.https_enforced = previous_tls_settings.https_enforced
+            self._previous_tls_settings = previous_tls_settings
             previous_tls_settings.delete()
         except TLS.DoesNotExist:
             pass
@@ -149,12 +154,13 @@ class TLS(UuidAuditedModel):
         try:
             try:
                 data = self.scheduler.secret.get(self.app.id, secret_name).json()
-                self.scheduler.secret.patch(self.app.id, secret_name, {
+                self.scheduler.secret.patch(self.app.id, secret_name, data={
                     "secret": self.issuer["key_secret"],
                     "version": data["metadata"]["resourceVersion"],
                 })
-            except KubeException:
-                self.scheduler.secret.create(self.app.id, secret_name, {
+            except KubeException as e:
+                handle_k8s_upsert_error(e)
+                self.scheduler.secret.create(self.app.id, secret_name, data={
                     "secret": self.issuer["key_secret"],
                 })
         except KubeException as e:

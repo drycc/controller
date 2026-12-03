@@ -6,6 +6,7 @@ All code remains in a single file, but functionality is organized into logical m
 - DeployMixin: deploy, scale, mount, pipeline, clean
 - KubernetesMixin: pod/deployment/event operations
 - HealthMixin: HTTP/TCP health verification
+- NetworkingMixin: TLS, domain, gateway, and route synchronization
 - ConfigMixin: configuration and environment management
 - AutoscaleMixin: HPA autoscaling
 - UsageMixin: usage reporting
@@ -35,16 +36,18 @@ from django.db.models import F, Func, Value, JSONField
 from django.contrib.auth import get_user_model
 from rest_framework.exceptions import ValidationError
 
-from api.tasks import send_app_log
-from api.utils import get_httpclient, dict_diff, get_next_uid
-from api.exceptions import AlreadyExists, Conflict, DryccException, ServiceUnavailable
+from api.locks import CacheLock, DeployLock
 from api.utils import (
-    CacheLock,
-    DeployLock,
-    generate_app_name,
     apply_tasks,
-    validate_reserved_names,
+    get_httpclient,
+    get_next_uid,
+    log_app_message,
+    random_string,
 )
+from api.validators import validate_reserved_names
+from api.exceptions import AlreadyExists, Conflict, DryccException, ServiceUnavailable
+from api.usage import build_usage_event
+from scheduler.datautils import dict_diff
 from scheduler import KubeHTTPException, KubeException
 from scheduler.drycc.archiver import NamespaceArchiver
 from .gateway import Gateway, Route
@@ -59,6 +62,11 @@ from .base import UuidAuditedModel, PTYPE_WEB, PTYPE_RUN, DEFAULT_HTTP_PORT
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
+
+
+def generate_app_name():
+    """Return a randomly-generated memorable name."""
+    return "{}-{}".format(random_string(6), random_string(8))
 
 
 # http://kubernetes.io/v1.1/docs/design/identifiers.html
@@ -104,8 +112,7 @@ class AppBaseMixin:
 
     def log(self, message, level=logging.INFO):
         """Log a message in the context of this application."""
-        send_app_log.delay(self.id, message, level)
-        logger.log(level, "[{}]: {}".format(self.id, message))
+        log_app_message(logger, self.id, message, level)
 
     def lock(self):
         """Acquire distributed lock for this app."""
@@ -165,6 +172,11 @@ class LifecycleMixin(AppBaseMixin):
         except TLS.DoesNotExist:
             TLS.objects.create(app=self)
 
+    def transfer_to(self, workspace):
+        """Move the app to another workspace and reprovision its managed resources."""
+        self.workspace = workspace
+        self.save()
+
     def restart(self, **kwargs):
         """Restart deployments with the kubectl rollout api."""
         deployments = []
@@ -181,9 +193,14 @@ class LifecycleMixin(AppBaseMixin):
                 for deployment in deployments
             ]
             apply_tasks(tasks)
-        except Exception as e:
+        except KubeException as e:
             err = "warning, some pods failed to restart:\n{}".format(str(e))
             self.log(err, logging.WARNING)
+            if isinstance(e, KubeHTTPException) and (
+                    e.response.status_code not in (408, 429)
+                    and e.response.status_code < 500):
+                raise
+            raise ServiceUnavailable(err) from e
 
     def archive(self):
         """Archive all supported workloads in the app namespace."""
@@ -298,16 +315,17 @@ class LifecycleMixin(AppBaseMixin):
         except KubeException as e:
             raise ServiceUnavailable("Could not create the NetworkPolicy in Kubernetes") from e
 
-    def _set_default_config(self):
+    def _set_default_config(self, config=None):
         """Set default configuration for the app."""
         plan = LimitPlan.get_default()
         limits = {PTYPE_WEB: plan.id, PTYPE_RUN: plan.id}
-        try:
-            config = self.config_set.latest()
-            limits[PTYPE_WEB] = config.limits.get(PTYPE_WEB, plan.id)
-            limits[PTYPE_RUN] = config.limits.get(PTYPE_RUN, plan.id)
-        except Config.DoesNotExist:
-            config = Config.objects.create(app=self, limits=limits)
+        if config is None:
+            try:
+                config = self.config_set.latest()
+            except Config.DoesNotExist:
+                config = Config.objects.create(app=self, limits=limits)
+        limits[PTYPE_WEB] = config.limits.get(PTYPE_WEB, plan.id)
+        limits[PTYPE_RUN] = config.limits.get(PTYPE_RUN, plan.id)
         for ptype in self.ptypes:
             limits[ptype] = config.limits.get(ptype, plan.id)
         if limits != config.limits:
@@ -326,6 +344,7 @@ class DeployMixin(AppBaseMixin):
         self.create()
         prev_release = release.previous()
         self._merge_structure(release, prev_release)
+        self._set_default_config(release.config)
         app_settings = self.appsettings_set.latest()
         volumes = self.volume_set.all()
         deploys = {}
@@ -355,58 +374,94 @@ class DeployMixin(AppBaseMixin):
         app_settings = self.appsettings_set.latest()
         self._scale(user, structure, release, app_settings)
 
-    def mount(self, user, volume, structure=None):
-        """Mount volumes to app."""
+    def mount(self, user, volume, path):
+        """Mount volumes to app.
+
+        Trusted internal interface: path must be validated by the view, including its format,
+        ptypes, and volume ownership. A None value unmounts the volume from that ptype.
+        """
+        # merge mount volume path and remove keys if a null value is provided
+        for ptype, mount_path in path.items():
+            if mount_path is None:
+                volume.path.pop(ptype, None)
+            else:
+                volume.path[ptype] = mount_path
+        volume.save()
+        structure = {
+            ptype: replicas for ptype, replicas in self.structure.items() if ptype in path
+        }
         release = Release.latest(self)
         if release is None or release.build is None:
             raise DryccException("No build associated with this release")
         app_settings = self.appsettings_set.latest()
         self._mount(user, volume, app_settings, structure=structure)
 
-    def pipeline(self, release, ptypes, force_deploy=False):
+    def pipeline(self, release, ptypes, force_deploy=False, lock_token=None):
         """Execute pipeline for a release."""
         prefix = f"[pipeline] release {release.version_name}"
         try:
-            if release is not None and release.build is not None:
-                if release.build.dryccfile:
-                    for run in release.get_runners(ptypes):
-                        self.log(f"{prefix} starts running pipeline.run {run['image']}")
-                        job_name = self.run(
-                            self.get_system_actor(),
-                            run["image"],
-                            command=run["command"],
-                            args=run["args"],
-                            timeout=run["timeout"],
-                            expires=run["timeout"],
-                            envs=self.build_env_vars(release, run["ptype"]),
-                        )
-                        state, labels = "initializing", {"job-name": job_name}
-                        for count, state in enumerate(
-                            self.scheduler.pod.watch(
-                                self.id, labels, settings.DRYCC_PILELINE_RUN_TIMEOUT
-                            )
-                        ):
-                            self.log(f"{prefix} waiting for pipeline.run: {state} * {count}")
-                        if state != "down":
-                            raise DryccException(f"pipeline run state error: {state}")
-                self.log(f"{prefix} starts running...")
-                rollback_on_failure = self.appsettings_set.latest().autorollback
-                if not rollback_on_failure:
-                    self.log(f"{prefix} deploy do not rollback on failure")
-                self.deploy(release, ptypes, force_deploy, rollback_on_failure)
-
+            self._run_pipeline_jobs(release, ptypes, force_deploy, prefix)
             release.state, release.failed = "succeed", False
             ptypes = list(ptypes) if ptypes is not None else ptypes
-            release.add_condition(state="succeed", action="pipeline", ptypes=ptypes)
+            self._record_pipeline_result(release, ptypes)
         except Exception as e:
             release.failed, release.state, msg = True, "crashed", f"{type(e).__name__}: {e}"
             ptypes = list(ptypes) if ptypes is not None else ptypes
-            release.add_condition(state="crashed", action="pipeline", ptypes=ptypes, exception=msg)
+            self._record_pipeline_result(release, ptypes, msg)
             self.log(f"{prefix} pipeline runtime error, {msg}", logging.ERROR)
         finally:
-            DeployLock(self.pk).release(ptypes)
+            DeployLock(self.pk, owner=lock_token).release(ptypes)
             release.save(update_fields=["state", "failed"])
         self.log(f"{prefix} run completed...")
+
+    def _run_pipeline_jobs(self, release, ptypes, force_deploy, prefix):
+        if release is None or release.build is None:
+            return
+        if release.build.dryccfile:
+            for run in release.get_runners(ptypes):
+                self.log(f"{prefix} starts running pipeline.run {run['image']}")
+                job_name = self.run(
+                    self.get_system_actor(),
+                    run["image"],
+                    command=run["command"],
+                    args=run["args"],
+                    timeout=run["timeout"],
+                    expires=run["timeout"],
+                    envs=self.build_env_vars(release, run["ptype"]),
+                )
+                self._wait_for_pipeline_job(job_name, prefix)
+        self.log(f"{prefix} starts running...")
+        rollback_on_failure = self.appsettings_set.latest().autorollback
+        if not rollback_on_failure:
+            self.log(f"{prefix} deploy do not rollback on failure")
+        self.deploy(release, ptypes, force_deploy, rollback_on_failure)
+
+    def _wait_for_pipeline_job(self, job_name, prefix):
+        state, labels = "initializing", {"job-name": job_name}
+        for count, state in enumerate(
+            self.scheduler.pod.watch(
+                self.id, labels, settings.DRYCC_PILELINE_RUN_TIMEOUT
+            )
+        ):
+            self.log(f"{prefix} waiting for pipeline.run: {state} * {count}")
+        if state != "down":
+            raise DryccException(f"pipeline run state error: {state}")
+
+    @staticmethod
+    def _record_pipeline_result(release, ptypes, exception=None):
+        if exception is None:
+            release.add_condition(state="succeed", action="pipeline", ptypes=ptypes)
+        else:
+            release.add_condition(
+                state="crashed", action="pipeline", ptypes=ptypes, exception=exception)
+
+    def clean_ptypes(self, ptypes):
+        """Clean Kubernetes resources for process types with no active replicas."""
+        latest_ptypes = [k for k, v in self.structure.items() if v != 0]
+        not_allow = [ptype for ptype in ptypes if ptype in latest_ptypes]
+        if not_allow:
+            raise DryccException(f'ptype {",".join(not_allow)} should not garbage.')
+        return self.clean(ptypes=ptypes)
 
     def clean(self, release=None, ptypes=None):
         """Clean old k8s resources."""
@@ -444,46 +499,56 @@ class DeployMixin(AppBaseMixin):
         deploys = OrderedDict(sorted(deploys.items(), key=lambda d: d[1].get("routable")))
         self._preflight_deploy(deploys, force_deploy)
         try:
-            tasks = []
-            lock = DeployLock(self.pk)
-            for scale_type, kwargs in deploys.items():
-                self.set_application_config(release, scale_type)
-                tasks.append(
-                    (
-                        functools.partial(
-                            self.scheduler.deploy,
-                            namespace=self.id,
-                            name=self.get_deploy_name(scale_type),
-                            image=release.get_deploy_image(scale_type),
-                            command=release.get_deploy_command(scale_type),
-                            args=release.get_deploy_args(scale_type),
-                            **kwargs,
-                        ),
-                        lambda future: self.log(
-                            "deploy and unlock callback: "
-                            f"{[future.result(), lock.release([scale_type])]}"
-                        ),
-                    )
-                )
-            try:
-                apply_tasks(tasks)
-            except KubeException as e:
-                if (
-                    rollback_on_failure
-                    and prev_release is not None
-                    and prev_release.build is not None
-                ):
-                    err = "There was a problem deploying {}. Rolling back to release {}.".format(
-                        release.version_name, prev_release.version_name
-                    )
-                    self.log(err, logging.ERROR)
-                    self.deploy(prev_release, ptypes, True, False)
-                    raise DryccException("{}\n{}".format(err, str(e))) from e
-                raise
+            tasks = self._build_deploy_tasks(deploys, release)
+            self._run_deploy_tasks(tasks, ptypes, prev_release, release, rollback_on_failure)
         except Exception as e:
             err = "(app::deploy): {}".format(e)
             self.log(err, logging.ERROR)
             raise ServiceUnavailable(err) from e
+        self._post_deploy(deploys, prev_release, release)
+
+    def _build_deploy_tasks(self, deploys, release):
+        tasks = []
+        for scale_type, kwargs in deploys.items():
+            self.set_application_config(release, scale_type)
+            tasks.append(
+                (
+                    functools.partial(
+                        self.scheduler.deploy,
+                        namespace=self.id,
+                        name=self.get_deploy_name(scale_type),
+                        image=release.get_deploy_image(scale_type),
+                        command=release.get_deploy_command(scale_type),
+                        args=release.get_deploy_args(scale_type),
+                        **kwargs,
+                    ),
+                    lambda future: self.log(f"deploy callback: {future.result()}"),
+                )
+            )
+        return tasks
+
+    def _run_deploy_tasks(self, tasks, ptypes, prev_release, release, rollback_on_failure):
+        try:
+            apply_tasks(tasks)
+        except KubeException as e:
+            self._rollback_deploy(e, ptypes, prev_release, release, rollback_on_failure)
+            raise
+
+    def _rollback_deploy(self, error, ptypes, prev_release, release, rollback_on_failure):
+        if not (
+            rollback_on_failure
+            and prev_release is not None
+            and prev_release.build is not None
+        ):
+            return
+        err = "There was a problem deploying {}. Rolling back to release {}.".format(
+            release.version_name, prev_release.version_name
+        )
+        self.log(err, logging.ERROR)
+        self.deploy(prev_release, ptypes, True, False)
+        raise DryccException("{}\n{}".format(err, str(error))) from error
+
+    def _post_deploy(self, deploys, prev_release, release):
         for ptype in deploys.keys():
             if ptype == PTYPE_WEB:
                 target_port = release.get_port(ptype)
@@ -740,21 +805,8 @@ class RunMixin(AppBaseMixin):
             raise DryccException("No build associated with this release to run this command")
 
         app_settings = self.appsettings_set.latest()
-        volume_list = []
-        if volumes:
-            for volume in Volume.objects.filter(app=self, name__in=volumes.keys()):
-                volume.path[PTYPE_RUN] = volumes.get(volume.name, None)
-                volume_list.append(volume)
-        else:
-            for volume in Volume.objects.filter(app=self):
-                if PTYPE_RUN in volume.path.keys():
-                    volume_list.append(volume)
-        data = self.gather_app_settings(
-            release, app_settings, ptype=PTYPE_RUN, replicas=1, volumes=volume_list
-        )
-        data["restart_policy"] = "Never"
-        data["active_deadline_seconds"] = timeout
-        data["ttl_seconds_after_finished"] = expires
+        volume_list = self._resolve_run_volumes(volumes)
+        data = self._build_run_spec(release, app_settings, volume_list, timeout, expires)
         name = self.get_deploy_name(PTYPE_RUN) + "-" + pod_name()
         self.log("{} on {} runs '{}'".format(user.username, name, command))
         kwargs.update(data)
@@ -767,6 +819,27 @@ class RunMixin(AppBaseMixin):
             err = "{} ({}): {}".format(name, PTYPE_RUN, e)
             raise ServiceUnavailable(err) from e
         return name
+
+    def _resolve_run_volumes(self, volumes):
+        volume_list = []
+        if volumes:
+            for volume in Volume.objects.filter(app=self, name__in=volumes.keys()):
+                volume.path[PTYPE_RUN] = volumes.get(volume.name, None)
+                volume_list.append(volume)
+        else:
+            for volume in Volume.objects.filter(app=self):
+                if PTYPE_RUN in volume.path.keys():
+                    volume_list.append(volume)
+        return volume_list
+
+    def _build_run_spec(self, release, app_settings, volumes, timeout, expires):
+        data = self.gather_app_settings(
+            release, app_settings, ptype=PTYPE_RUN, replicas=1, volumes=volumes
+        )
+        data["restart_policy"] = "Never"
+        data["active_deadline_seconds"] = timeout
+        data["ttl_seconds_after_finished"] = expires
+        return data
 
 
 class KubernetesMixin(AppBaseMixin):
@@ -863,8 +936,14 @@ class KubernetesMixin(AppBaseMixin):
             if pod["metadata"]["labels"].get("heritage") == "drycc":
                 self.scheduler.pod.delete(self.id, pod_name)
         except KubeHTTPException as e:
-            if e.response.status_code != 404:
-                raise e
+            if e.response.status_code == 404:
+                return
+            if (e.response.status_code not in (408, 429)
+                    and e.response.status_code < 500):
+                raise
+            raise ServiceUnavailable(str(e)) from e
+        except KubeException as e:
+            raise ServiceUnavailable(str(e)) from e
 
     def describe_deployment(self, deployment_name):
         """Describe deployment details."""
@@ -1036,6 +1115,103 @@ class HealthMixin(AppBaseMixin):
                     time.sleep(3)
 
 
+class NetworkingMixin(AppBaseMixin):
+    """Mixin for syncing the app networking graph from one prefetched snapshot."""
+
+    @property
+    def networking_tls(self):
+        cache = getattr(self, '_networking_cache', None)
+        if cache is not None:
+            return cache['tls']
+        return self.tls_set.latest()
+
+    @property
+    def networking_domains(self):
+        cache = getattr(self, '_networking_cache', None)
+        if cache is not None:
+            return cache['domains']
+        return list(self.domain_set.select_related('certificate').all())
+
+    @property
+    def networking_services(self):
+        cache = getattr(self, '_networking_cache', None)
+        if cache is not None:
+            return cache['services']
+        return list(self.service_set.all())
+
+    @property
+    def networking_gateways(self):
+        cache = getattr(self, '_networking_cache', None)
+        if cache is not None:
+            return cache['gateways']
+        return list(self.gateway_set.all())
+
+    @property
+    def networking_routes(self):
+        cache = getattr(self, '_networking_cache', None)
+        if cache is not None:
+            return cache['routes']
+        return list(self.route_set.all())
+
+    @property
+    def networking_tls_enabled(self):
+        domains = self.networking_domains
+        return ((self.networking_tls.certs_auto_enabled and bool(domains)) or
+                any(domain.certificate_id is not None for domain in domains))
+
+    def _queue_gateway_refreshes(self, operations):
+        for gateway in self.networking_gateways:
+            if gateway.change_default_tls():
+                Gateway.objects.filter(pk=gateway.pk).update(ports=gateway.ports)
+            operations[('gateway', gateway.pk)] = gateway.refresh_to_k8s
+
+    def _queue_route_refreshes(self, operations, prune_routes, routable):
+        for route in self.networking_routes:
+            if routable is not None and route.routable == routable:
+                continue
+            updates = {}
+            if prune_routes:
+                route.rules = route.cleaned_rules
+                if not route.rules:
+                    operations[('route', route.pk)] = route.delete
+                    continue
+                updates['rules'] = route.rules
+            if route.change_default_tls():
+                updates['parent_refs'] = route.parent_refs
+            if routable is not None:
+                route.routable = routable
+                updates['routable'] = routable
+            if updates:
+                Route.objects.filter(pk=route.pk).update(**updates)
+            operations[('route', route.pk)] = route.refresh_to_k8s
+
+    def refresh_networking(self, *, issuer=False, certificate=False, gateways=False,
+                           routes=False, prune_routes=False, routable=None):
+        """Refresh each requested networking resource once from consistent related state."""
+        self._networking_cache = {
+            'tls': self.tls_set.latest(),
+            'domains': list(self.domain_set.select_related('certificate').all()),
+            'services': list(self.service_set.all()),
+            'gateways': list(self.gateway_set.all()),
+            'routes': list(self.route_set.all()),
+        }
+        operations = {}
+        try:
+            tls = self.networking_tls
+            if issuer:
+                operations[('issuer', tls.pk)] = tls.refresh_issuer_to_k8s
+            if certificate:
+                operations[('certificate', tls.pk)] = tls.refresh_certificate_to_k8s
+            if gateways:
+                self._queue_gateway_refreshes(operations)
+            if routes:
+                self._queue_route_refreshes(operations, prune_routes, routable)
+            for operation in operations.values():
+                operation()
+        finally:
+            del self._networking_cache
+
+
 class ConfigMixin(AppBaseMixin):
     """Mixin for configuration and environment management."""
 
@@ -1050,7 +1226,8 @@ class ConfigMixin(AppBaseMixin):
         try:
             self.scheduler.secret.get(self.id, secret_name)
         except KubeHTTPException:
-            self.scheduler.secret.create(self.id, secret_name, secrets_env, labels=labels)
+            self.scheduler.secret.create(
+                self.id, secret_name, data=secrets_env, labels=labels)
         else:
             self.scheduler.secret.update(self.id, secret_name, secrets_env, labels=labels)
 
@@ -1065,7 +1242,7 @@ class ConfigMixin(AppBaseMixin):
                 self.scheduler.secret.get(namespace, name)
             except KubeHTTPException:
                 self.scheduler.secret.create(
-                    namespace, name, data, secret_type="kubernetes.io/dockerconfigjson"
+                    namespace, name, data=data, secret_type="kubernetes.io/dockerconfigjson"
                 )
             else:
                 self.scheduler.secret.update(
@@ -1206,10 +1383,19 @@ class ConfigMixin(AppBaseMixin):
 class AutoscaleMixin(AppBaseMixin):
     """Mixin for autoscaling operations."""
 
-    def autoscale(self, proc_type, autoscale):
-        """Set autoscale rules for the application."""
+    def validate_autoscale(self, proc_type, autoscale):
+        """Validate autoscale rules without changing Kubernetes."""
         if proc_type == PTYPE_RUN:
             raise DryccException("Cannot set autoscale for reserved types, procfile type is: run")
+        if autoscale is not None:
+            name = "{}-{}".format(self.id, proc_type)
+            target = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name}}
+            self.scheduler.hpa.manifest(
+                self.id, name, app_type=proc_type, target=target, **autoscale)
+
+    def autoscale(self, proc_type, autoscale):
+        """Set autoscale rules for the application."""
+        self.validate_autoscale(proc_type, autoscale)
         name = "{}-{}".format(self.id, proc_type)
         target = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name}}
         try:
@@ -1232,25 +1418,23 @@ class AutoscaleMixin(AppBaseMixin):
 class UsageMixin(AppBaseMixin):
     """Mixin for usage reporting."""
 
-    def to_usage(self, timestamp: float):
+    def to_usage(self, timestamp: float, event_key: str | None = None):
         """Generate usage data for billing."""
         usage = []
         config = self.config_set.latest()
         for ptype, scale in self.structure.items():
             plan = config.limits.get(ptype)
-            usage.append(
-                {
-                    "app_id": str(self.uuid),
-                    "workspace": self.workspace_id,
-                    "name": plan,
-                    "type": "limits",
-                    "unit": "number",
-                    "usage": scale,
-                    "kwargs": {"ptype": ptype},
-                    "timestamp": int(timestamp),
-                    "identifier": self.uuid.hex,
-                }
-            )
+            usage.append(build_usage_event(
+                app_id=str(self.uuid),
+                workspace=self.workspace_id,
+                name=plan,
+                type="limits",
+                unit="number",
+                usage=scale,
+                kwargs={"ptype": ptype},
+                timestamp=timestamp,
+                event_key=event_key,
+            ))
         return usage
 
 
@@ -1293,6 +1477,7 @@ class App(
     RunMixin,
     KubernetesMixin,
     HealthMixin,
+    NetworkingMixin,
     ConfigMixin,
     AutoscaleMixin,
     UsageMixin,
@@ -1308,6 +1493,7 @@ class App(
     - RunMixin: one-off command execution
     - KubernetesMixin: pod/deployment/event operations
     - HealthMixin: HTTP/TCP health verification
+    - NetworkingMixin: TLS, domain, gateway, and route synchronization
     - ConfigMixin: configuration and environment management
     - AutoscaleMixin: HPA autoscaling
     - UsageMixin: usage reporting
@@ -1382,23 +1568,29 @@ class App(
             raise DryccException(
                 f"App '{self.id}' has addons attached; remove them before deleting the app")
         self.log("deleting environment")
+        self._delete_namespace()
+        return super().delete(*args, **kwargs)
+
+    def _delete_namespace(self):
         try:
             self.scheduler.ns.get(self.id)
-            try:
-                self.scheduler.ns.delete(self.id)
-                for _ in range(30):
-                    try:
-                        self.scheduler.ns.get(self.id)
-                    except KubeHTTPException as e:
-                        if e.response.status_code == 404:
-                            break
-            except KubeException as e:
-                raise ServiceUnavailable(
-                    "Could not delete Kubernetes Namespace {} " "within 30 seconds".format(self.id)
-                ) from e
         except KubeHTTPException:
-            pass
-        return super().delete(*args, **kwargs)
+            return
+        try:
+            self.scheduler.ns.delete(self.id)
+            self._wait_namespace_deleted()
+        except KubeException as e:
+            raise ServiceUnavailable(
+                "Could not delete Kubernetes Namespace {} " "within 30 seconds".format(self.id)
+            ) from e
+
+    def _wait_namespace_deleted(self):
+        for _ in range(30):
+            try:
+                self.scheduler.ns.get(self.id)
+            except KubeHTTPException as e:
+                if e.response.status_code == 404:
+                    break
 
     def __str__(self):
         return self.id

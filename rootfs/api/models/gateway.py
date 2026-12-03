@@ -1,15 +1,15 @@
 import logging
-import hashlib
 from django.db import models
 from django.conf import settings
 from django.core.exceptions import ValidationError
 
-from api.tasks import send_app_log
-from api.utils import validate_json, validate_label
+from api.utils import log_app_message
+from api.validators import validate_json, validate_label
 from api.exceptions import ServiceUnavailable
+from api.usage import build_usage_event
 from scheduler import KubeException
 
-from .base import AuditedModel, DEFAULT_HTTP_PORT, DEFAULT_HTTPS_PORT
+from .base import AuditedModel, DEFAULT_HTTP_PORT, DEFAULT_HTTPS_PORT, handle_k8s_upsert_error
 
 
 logger = logging.getLogger(__name__)
@@ -47,8 +47,7 @@ class Gateway(AuditedModel):
         as "belonging" to the application instead of the controller and will be handled
         accordingly.
         """
-        send_app_log.delay(self.app.id, message, level)
-        logger.log(level, "[{}]: {}".format(self.app.id, message))
+        log_app_message(logger, self.app.id, message, level)
 
     def add(self, port, protocol):
         # check port
@@ -96,12 +95,14 @@ class Gateway(AuditedModel):
         return listeners
 
     def refresh_to_k8s(self):
+        tls = self.app.networking_tls
+        domains = self.app.networking_domains
         kwargs = {
             "listeners": self.listeners,
             "allowed_listeners": {"namespaces": {"from": "Same"}},
             "gateway_class": settings.DRYCC_APP_GATEWAY_CLASS
         }
-        if self.app.tls_set.latest().certs_auto_enabled:
+        if tls.certs_auto_enabled:
             kwargs["annotations"] = {"cert-manager.io/issuer": self.app.id}
         try:
             try:
@@ -118,7 +119,8 @@ class Gateway(AuditedModel):
                     logger.debug("delete k8s resource when listeners are empty")
                     self.scheduler.gateways.delete(
                         self.app.id, self.name, ignore_exception=True)
-            except KubeException:
+            except KubeException as e:
+                handle_k8s_upsert_error(e)
                 if len(kwargs["listeners"]) > 0:
                     if "version" in kwargs:
                         kwargs.pop("version")
@@ -129,16 +131,14 @@ class Gateway(AuditedModel):
             raise ServiceUnavailable('Kubernetes gateway could not be created') from e
         for item in self.ports:
             if item["protocol"] in HOSTNAME_PROTOCOLS:
-                self._refresh_listener_set(item["protocol"], item["port"])
+                self._refresh_listener_set(
+                    item["protocol"], item["port"], tls=tls, domains=domains)
         self._cleanup_unused_listener_sets()
 
     def change_default_tls(self):
         if self.name != self.app.id:
             return False
-        tls_enabled = (self.app.tls_set.latest().certs_auto_enabled and
-                       self.app.domain_set.exists()) or self.app.domain_set.filter(
-                           models.Q(certificate__isnull=False)).exists()
-        if tls_enabled:
+        if self.app.networking_tls_enabled:
             return self.add(DEFAULT_HTTPS_PORT, "HTTPS")[0]
         return self.remove(DEFAULT_HTTPS_PORT, "HTTPS")[0]
 
@@ -160,20 +160,20 @@ class Gateway(AuditedModel):
             )
         return super().delete(*args, **kwargs)
 
-    def to_usage(self, timestamp: float):
-        return [{
-            "app_id": str(self.app_id),
-            "workspace": self.app.workspace_id,
-            "name": settings.DRYCC_APP_GATEWAY_CLASS,
-            "type": "gateway",
-            "unit": "number",
-            "usage": 1,
-            "kwargs": {
+    def to_usage(self, timestamp: float, event_key: str | None = None):
+        return [build_usage_event(
+            app_id=str(self.app_id),
+            workspace=self.app.workspace_id,
+            name=settings.DRYCC_APP_GATEWAY_CLASS,
+            type="gateway",
+            unit="number",
+            usage=1,
+            kwargs={
                 "name": self.name,
             },
-            "timestamp": int(timestamp),
-            "identifier": hashlib.md5(self.name.encode("utf-8")).hexdigest(),
-        }]
+            timestamp=timestamp,
+            event_key=event_key,
+        )]
 
     def _check_port(self, port, protocol):
         for item in self.ports:
@@ -204,9 +204,14 @@ class Gateway(AuditedModel):
         except KubeException:
             self.log('Failed to list ListenerSets for cleanup', level=logging.WARN)
 
-    def _refresh_listener_set(self, protocol, port):
+    def _refresh_listener_set(self, protocol, port, tls=None, domains=None):
+        if tls is None:
+            tls = self.app.networking_tls
+        if domains is None:
+            domains = self.app.networking_domains
         listener_set_name = self._listener_set_name(protocol, port)
-        listeners = self._build_listener_set_listeners(protocol, port)
+        listeners = self._build_listener_set_listeners(
+            protocol, port, tls=tls, domains=domains)
         if not listeners:
             self.scheduler.listenersets.delete(self.app.id, listener_set_name)
             return
@@ -220,8 +225,7 @@ class Gateway(AuditedModel):
             },
         }
 
-        auto_tls = self.app.tls_set.latest().certs_auto_enabled
-        if auto_tls and protocol in TLS_PROTOCOLS:
+        if tls.certs_auto_enabled and protocol in TLS_PROTOCOLS:
             kwargs["annotations"] = {"cert-manager.io/issuer": self.app.id}
         try:
             try:
@@ -235,7 +239,8 @@ class Gateway(AuditedModel):
                         f'ListenerSet {listener_set_name} conflict during patch, please retry',
                         level=logging.WARN,
                     )
-            except KubeException:
+            except KubeException as e:
+                handle_k8s_upsert_error(e)
                 if "version" in kwargs:
                     kwargs.pop("version")
                 self.scheduler.listenersets.create(self.app.id, listener_set_name, **kwargs)
@@ -243,10 +248,14 @@ class Gateway(AuditedModel):
             raise ServiceUnavailable(
                 f'ListenerSet {listener_set_name} could not be created/updated') from e
 
-    def _build_listener_set_listeners(self, protocol, port):
-        auto_tls = self.app.tls_set.latest().certs_auto_enabled
+    def _build_listener_set_listeners(self, protocol, port, tls=None, domains=None):
+        if tls is None:
+            tls = self.app.networking_tls
+        if domains is None:
+            domains = self.app.networking_domains
+        auto_tls = tls.certs_auto_enabled
         listeners = []
-        for domain in self.app.domain_set.all():
+        for domain in domains:
             listener = {
                 "name": self._listener_entry_name(domain.domain),
                 "port": port,
@@ -311,7 +320,10 @@ class Route(AuditedModel):
             for rule in self.rules
             for backend in rule['backendRefs']
         }
-        return list(self.app.service_set.filter(name__in=service_names))
+        return [
+            service for service in self.app.networking_services
+            if service.name in service_names
+        ]
 
     @property
     def protocols(self):
@@ -343,14 +355,13 @@ class Route(AuditedModel):
         as "belonging" to the application instead of the controller and will be handled
         accordingly.
         """
-        send_app_log.delay(self.app.id, message, level)
-        logger.log(level, "[{}]: {}".format(self.app.id, message))
+        log_app_message(logger, self.app.id, message, level)
 
     def refresh_to_k8s(self):
         if self.routable:
             parent_refs, http_parent_refs = self._get_all_parent_refs()
-            tls = self.app.tls_set.latest()
-            if tls.https_enforced and self.kind == "HTTPRoute" and http_parent_refs:
+            if (self.app.networking_tls.https_enforced and
+                    self.kind == "HTTPRoute" and http_parent_refs):
                 self._https_enforced_to_k8s(http_parent_refs)
             elif self.kind == "HTTPRoute":
                 parent_refs.extend(http_parent_refs)
@@ -365,10 +376,7 @@ class Route(AuditedModel):
     def change_default_tls(self):
         if self.app.id != self.name:
             return False
-        tls_enabled = (self.app.tls_set.latest().certs_auto_enabled and
-                       self.app.domain_set.exists()) or self.app.domain_set.filter(
-                           models.Q(certificate__isnull=False)).exists()
-        if tls_enabled:
+        if self.app.networking_tls_enabled:
             return self.attach(self.app.id, DEFAULT_HTTPS_PORT)[0]
         else:
             return self.detach(self.app.id, DEFAULT_HTTPS_PORT)[0]
@@ -394,11 +402,12 @@ class Route(AuditedModel):
 
     def save(self, *args, **kwargs):
         self.change_default_tls()
-        if not self.cleaned_rules:
+        cleaned_rules = self.cleaned_rules
+        if not cleaned_rules:
             msg = f"route {self.name} no available backend"
             self.log(msg, level=logging.ERROR)
             raise ValidationError(msg)
-        self.rules = self.cleaned_rules
+        self.rules = cleaned_rules
         super().save(*args, **kwargs)
         self.refresh_to_k8s()
 
@@ -418,9 +427,9 @@ class Route(AuditedModel):
         return f"{self.name}-https-redirect"
 
     def _check_parent(self, gateway_name, port):
-        try:
-            gateway = self.app.gateway_set.filter(name=gateway_name).latest()
-        except Gateway.DoesNotExist:
+        gateway = next(
+            (item for item in self.app.networking_gateways if item.name == gateway_name), None)
+        if gateway is None:
             return False, f"this gateway {gateway_name} does not exist"
         is_listener_allowed = False
         for gateway_port in gateway.ports:
@@ -429,7 +438,9 @@ class Route(AuditedModel):
                 is_listener_allowed = True
         if not is_listener_allowed:
             return False, "listener does not exist, please add gateway listener first."
-        for route in self.app.route_set.exclude(app=self.app, name=self.name):
+        for route in self.app.networking_routes:
+            if route.app_id == self.app_id and route.name == self.name:
+                continue
             for parent_ref in route.parent_refs:
                 if parent_ref["name"] == gateway_name and parent_ref["port"] == port:
                     if not set(route.protocols).issubset(HOSTNAME_PROTOCOLS) and (
@@ -449,7 +460,8 @@ class Route(AuditedModel):
                 data = k8s_route.get(self.app.id, self.name).json()
                 manifest.update({"version": data["metadata"]["resourceVersion"]})
                 k8s_route.patch(self.app.id, self.name, **manifest)
-            except KubeException:
+            except KubeException as e:
+                handle_k8s_upsert_error(e)
                 k8s_route.create(self.app.id, self.name, **manifest)
         except KubeException as e:
             raise ServiceUnavailable(
@@ -474,7 +486,8 @@ class Route(AuditedModel):
                 manifest.update({"version": data["metadata"]["resourceVersion"]})
                 self.scheduler.httproute.patch(
                     self.app.id, self._https_redirect_name, **manifest)
-            except KubeException:
+            except KubeException as e:
+                handle_k8s_upsert_error(e)
                 self.scheduler.httproute.create(
                     self.app.id, self._https_redirect_name, **manifest)
         except KubeException as e:
@@ -482,47 +495,59 @@ class Route(AuditedModel):
                 f'Kubernetes {self.kind.lower()} could not be created') from e
 
     def _get_all_parent_refs(self):
-        gateways = {
-            gateway.name: gateway
-            for gateway in self.app.gateway_set.filter(
-                name__in=[item["name"] for item in self.parent_refs])
-        }
-        domains = list(self.app.domain_set.filter(ptype__in=[s.ptype for s in self.services]))
+        gateways = self._matching_gateways()
+        service_ptypes = {service.ptype for service in self.services}
+        domains = [
+            domain for domain in self.app.networking_domains
+            if domain.ptype in service_ptypes
+        ]
         parent_refs, http_parent_refs = [], []
         for item in self.parent_refs:
             gateway_name, gateway_port = item["name"], item["port"]
-            if gateway_name not in gateways:
+            gateway = gateways.get(gateway_name)
+            if gateway is None:
                 continue
-            gateway = gateways[gateway_name]
             for port_info in gateway.ports:
                 port, protocol = port_info["port"], port_info["protocol"]
                 if port != gateway_port or self.kind.split("Route")[0] not in protocol:
                     continue
                 if protocol in HOSTNAME_PROTOCOLS and domains:
-                    listener_set_name = gateway._listener_set_name(protocol, port)
-                    for domain in domains:
-                        ref = {
-                            "group": "gateway.networking.k8s.io",
-                            "kind": "ListenerSet",
-                            "name": listener_set_name,
-                            "sectionName": gateway._listener_entry_name(domain.domain),
-                        }
-                        if protocol == "HTTP" and port == DEFAULT_HTTP_PORT:
-                            http_parent_refs.append(ref)
-                        else:
-                            parent_refs.append(ref)
+                    refs = self._listener_set_parent_refs(gateway, protocol, port, domains)
                 else:
-                    ref = {
-                        "group": "gateway.networking.k8s.io",
-                        "kind": "Gateway",
-                        "name": gateway_name,
-                        "sectionName": f"{protocol.lower()}-{port}",
-                    }
-                    if protocol == "HTTP" and port == DEFAULT_HTTP_PORT:
-                        http_parent_refs.append(ref)
-                    else:
-                        parent_refs.append(ref)
+                    refs = [self._gateway_parent_ref(gateway_name, protocol, port)]
+                target = http_parent_refs if (
+                    protocol == "HTTP" and port == DEFAULT_HTTP_PORT) else parent_refs
+                target.extend(refs)
         return parent_refs, http_parent_refs
+
+    def _matching_gateways(self):
+        parent_ref_names = {item["name"] for item in self.parent_refs}
+        return {
+            gateway.name: gateway
+            for gateway in self.app.networking_gateways
+            if gateway.name in parent_ref_names
+        }
+
+    def _listener_set_parent_refs(self, gateway, protocol, port, domains):
+        listener_set_name = gateway._listener_set_name(protocol, port)
+        return [
+            {
+                "group": "gateway.networking.k8s.io",
+                "kind": "ListenerSet",
+                "name": listener_set_name,
+                "sectionName": gateway._listener_entry_name(domain.domain),
+            }
+            for domain in domains
+        ]
+
+    @staticmethod
+    def _gateway_parent_ref(gateway_name, protocol, port):
+        return {
+            "group": "gateway.networking.k8s.io",
+            "kind": "Gateway",
+            "name": gateway_name,
+            "sectionName": f"{protocol.lower()}-{port}",
+        }
 
     class Meta:
         get_latest_by = 'created'

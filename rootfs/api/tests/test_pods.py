@@ -12,6 +12,7 @@ from unittest import mock
 from api.models.app import App
 from api.models.build import Build
 from api.models.release import Release
+from api.exceptions import DryccException
 from scheduler import KubeException
 
 from api.tests import adapter, DryccTransactionTestCase
@@ -34,6 +35,21 @@ class PodTest(DryccTransactionTestCase):
     def tearDown(self):
         # make sure every test has a clean slate for k8s mocking
         cache.clear()
+
+    def test_clean_ptypes_rejects_active_ptype(self, mock_requests):
+        app_id = self.create_app()
+        App.objects.filter(id=app_id).update(structure={'web': 1, 'worker': 0})
+        app = App.objects.get(id=app_id)
+
+        with self.assertRaises(DryccException) as raised:
+            app.clean_ptypes({'web'})
+
+        self.assertEqual(str(raised.exception), 'ptype web should not garbage.')
+        response = self.client.post(
+            f"/v2/apps/{app_id}/ptypes/clean", {'ptypes': 'web'})
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(response.data, {'error': {
+            'code': 'ERROR', 'message': 'ptype web should not garbage.'}})
 
     def test_container_api_heroku(self, mock_requests):
         app_id = self.create_app()
@@ -259,6 +275,17 @@ class PodTest(DryccTransactionTestCase):
         pod_name = "no-exists-pod-name"
         response = self.client.get(f"/v2/apps/{app_id}/pods/{pod_name}/describe/")
         self.assertEqual(response.status_code, 400, response.data)
+
+    def test_delete_pods_rejects_invalid_input(self, mock_requests):
+        app_id = self.create_app()
+        url = f"/v2/apps/{app_id}/pods/"
+
+        for body in ({}, {'pod_ids': ['web-pod']}, {'pod_ids': ''}):
+            with self.subTest(body=body):
+                response = self.client.delete(url, body, format='json')
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertEqual(response.data['error']['code'], 'VALIDATION_ERROR')
+                self.assertIn('pod_ids', response.data['error']['details'])
 
     def test_container_errors(self, mock_requests):
         app_id = self.create_app()

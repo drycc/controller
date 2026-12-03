@@ -10,27 +10,13 @@ class HorizontalPodAutoscaler(Resource):
     api_version = 'autoscaling/v1'
     short_name = 'hpa'
 
-    def get(self, namespace, name=None, **kwargs):
-        """
-        Fetch a single HorizontalPodAutoscaler or a list
-        """
+    def get(self, namespace, name=None, ignore_exception=False, **kwargs):
+        """Fetch a single HorizontalPodAutoscaler or a list."""
         api_version = kwargs.pop('api_version', self.api_version)
-        url = '/namespaces/{}/horizontalpodautoscalers'
-        args = [namespace]
-        if name is not None:
-            args.append(name)
-            url += '/{}'
-            message = 'get HorizontalPodAutoscaler "{}" in Namespace "{}"'
-        else:
-            message = 'get HorizontalPodAutoscalers in Namespace "{}"'
-
-        url = f'/apis/{api_version}' + url.format(*args)
-        response = self.http_get(url, params=self.query_params(**kwargs))
-        if self.unhealthy(response.status_code):
-            args.reverse()  # error msg is in reverse order
-            raise KubeHTTPException(response, message, *args)
-
-        return response
+        url = self._resource_url(
+            namespace, 'horizontalpodautoscalers', name, api_version=api_version)
+        message, args = self._resource_message('get', namespace, name)
+        return self._get_response(url, ignore_exception, message, *args, **kwargs)
 
     def manifest(self, namespace, name, **kwargs):
         app_type = kwargs.get('app_type')
@@ -73,18 +59,17 @@ class HorizontalPodAutoscaler(Resource):
 
         return manifest
 
-    def create(self, namespace, name, **kwargs):
+    def create(self, namespace, name, ignore_exception=False, **kwargs):
         manifest = self.manifest(namespace, name, **kwargs)
 
-        url = self.api("/namespaces/{}/horizontalpodautoscalers", namespace)
+        url = self._resource_url(namespace, 'horizontalpodautoscalers')
         response = self.http_post(url, json=manifest)
         if self.unhealthy(response.status_code):
             self.log(namespace, 'template used: {}'.format(
                 json.dumps(manifest, indent=4)), logging.DEBUG)
-            raise KubeHTTPException(
-                response,
-                'create HorizontalPodAutoscaler "{}" in Namespace "{}"', name, namespace
-            )
+        self._raise_for_status(
+            response, ignore_exception,
+            'create HorizontalPodAutoscaler "{}" in Namespace "{}"', name, namespace)
 
         if kwargs.get('wait', False):
             self.wait(namespace, name)
@@ -106,34 +91,14 @@ class HorizontalPodAutoscaler(Resource):
 
         return response
 
-    def patch(self, namespace, name, manifest, ignore_exception=False, **kwargs):
+    def patch(self, namespace, name, ignore_exception=False, **kwargs):
+        manifest = kwargs['manifest']
         api_version = kwargs.pop('api_version', self.api_version)
-        url = (
-            f'/apis/{api_version}/namespaces/{namespace}/'
-            f'horizontalpodautoscalers/{name}'
-        )
-        response = self.http_patch(
-            url,
-            json=manifest,
-            headers={'Content-Type': 'application/merge-patch+json'},
-        )
-        if self.unhealthy(response.status_code) and not ignore_exception:
-            self.log(
-                namespace, 'template used: {}'.format(
-                    json.dumps(manifest, indent=4)), logging.DEBUG)
-            raise KubeHTTPException(response, 'patch HorizontalPodAutoscaler "{}"', name)
-        return response
-
-    def delete(self, namespace, name, **kwargs):
-        url = self.api("/namespaces/{}/horizontalpodautoscalers/{}", namespace, name)
-        response = self.http_delete(url)
-        if not kwargs.get('ignore_exception', False) and self.unhealthy(response.status_code):
-            raise KubeHTTPException(
-                response,
-                'delete HorizontalPodAutoscaler "{}" in Namespace "{}"', name, namespace
-            )
-
-        return response
+        url = self._resource_url(
+            namespace, 'horizontalpodautoscalers', name, api_version=api_version)
+        return self._merge_patch(
+            url, manifest, ignore_exception, 'patch HorizontalPodAutoscaler "{}"', name,
+            log_namespace=namespace)
 
     def wait(self, namespace, name):
         """Wait for HPA to stabilize."""

@@ -1,5 +1,4 @@
 from scheduler.resources import Resource
-from scheduler.exceptions import KubeHTTPException
 
 
 class Issuer(Resource):
@@ -7,21 +6,7 @@ class Issuer(Resource):
     api_version = 'cert-manager.io/v1'
 
     def get(self, namespace, name=None, ignore_exception=True, **kwargs):
-        """
-        Fetch a single Issuer or a list of Issuers
-        """
-        if name is not None:
-            url = self.api("/namespaces/{}/issuers/{}", namespace, name)
-            message = 'get Issuer ' + name
-        else:
-            url = self.api("/namespaces/{}/issuers", namespace)
-            message = 'get Issuers'
-
-        response = self.http_get(url, params=self.query_params(**kwargs))
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, message)
-
-        return response
+        return super().get(namespace, name, ignore_exception, **kwargs)
 
     def manifest(self, namespace, name, **kwargs):
         data = {
@@ -62,38 +47,20 @@ class Issuer(Resource):
 
     def create(self, namespace, name, ignore_exception=True, **kwargs):
         manifest = self.manifest(namespace, name, **kwargs)
-        url = self.api("/namespaces/{}/issuers", namespace)
+        url = self._resource_url(namespace, 'issuers')
         response = self.http_post(url, json=manifest)
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(
-                response,
-                'failed to create issuer "{}" in Namespace "{}"', name, namespace
-            )
-
+        self._raise_for_status(
+            response, ignore_exception,
+            'failed to create issuer "{}" in Namespace "{}"', name, namespace)
         return response
 
     def put(self, namespace, name, ignore_exception=True, **kwargs):
         manifest = self.manifest(namespace, name, **kwargs)
-        url = self.api("/namespaces/{}/issuers/{}", namespace, name)
+        url = self._resource_url(namespace, 'issuers', name)
         response = self.http_put(url, json=manifest)
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(
-                response,
-                'failed to update issuer "{}" in Namespace "{}"',
-                name, namespace
-            )
-
-        return response
-
-    def delete(self, namespace, name, ignore_exception=False):
-        url = self.api("/namespaces/{}/issuers/{}", namespace, name)
-        response = self.http_delete(url)
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(
-                response,
-                'delete issuer "{}" in Namespace "{}"', name, namespace
-            )
-
+        self._raise_for_status(
+            response, ignore_exception,
+            'failed to update issuer "{}" in Namespace "{}"', name, namespace)
         return response
 
 
@@ -121,49 +88,27 @@ class Certificate(Resource):
         return data
 
     def get(self, namespace, name=None, ignore_exception=True, **kwargs):
-        """
-        Fetch a single certificate or a list of certificates
-        """
-        if name is not None:
-            url = self.api('/namespaces/{}/certificates/{}', namespace, name)
-            message = 'get certificate ' + name
-        else:
-            url = self.api('/namespaces/{}/certificates', namespace)
-            message = 'get certificates'
-        response = self.http_get(url)
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, message)
+        return super().get(namespace, name, ignore_exception, **kwargs)
 
-        return response
-
-    def create(self, namespace, name, hosts):
-
-        url = self.api('/namespaces/{}/certificates', namespace)
+    def create(self, namespace, name, ignore_exception=False, **kwargs):
+        hosts = kwargs['hosts']
+        url = self._resource_url(namespace, 'certificates')
         data = self.manifest(self.api_version, namespace, name, hosts)
         response = self.http_post(url, json=data)
-
-        if not response.status_code == 201:
-            raise KubeHTTPException(response, "create certificate {}".format(namespace))
-
+        self._raise_for_status(
+            response, ignore_exception, 'create certificate "{}" in Namespace "{}"',
+            name, namespace, expected_status=201)
         return response
 
-    def put(self, namespace, name, hosts, version):
-        url = self.api('/namespaces/{}/certificates/{}', namespace, name)
+    def put(self, namespace, name, ignore_exception=False, **kwargs):
+        hosts = kwargs['hosts']
+        version = kwargs['version']
+        url = self._resource_url(namespace, 'certificates', name)
         data = self.manifest(self.api_version, namespace, name, hosts, version)
         response = self.http_put(url, json=data)
-
-        if self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, "put certificate {}".format(namespace))
-        return response
-
-    def delete(self, namespace, name, ignore_exception=False):
-        """
-        Delete certificate
-        """
-        url = self.api('/namespaces/{}/certificates/{}', namespace, name)
-        response = self.http_delete(url)
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, 'delete certificate ' + name)
+        self._raise_for_status(
+            response, ignore_exception, 'put certificate "{}" in Namespace "{}"',
+            name, namespace)
         return response
 
 
@@ -172,17 +117,4 @@ class CertificateRequest(Resource):
     api_prefix = 'apis'
 
     def get(self, namespace, name=None, ignore_exception=True, **kwargs):
-        """
-        Fetch a single certificate or a list of certificaterequest
-        """
-        if name is not None:
-            url = self.api('/namespaces/{}/certificaterequests/{}', namespace, name)
-            message = 'get certificaterequest ' + name
-        else:
-            url = self.api('/namespaces/{}/certificaterequests', namespace)
-            message = 'get certificaterequests'
-        response = self.http_get(url)
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, message)
-
-        return response
+        return super().get(namespace, name, ignore_exception, **kwargs)

@@ -14,6 +14,7 @@ from api.models.app import App
 from api.models.base import PTYPE_WEB
 from api.models.build import Build
 from api.models.release import Release
+from api.exceptions import DryccException
 from scheduler import KubeHTTPException
 from api.tests import adapter, DryccTransactionTestCase
 import requests_mock
@@ -302,6 +303,29 @@ class ReleaseTest(DryccTransactionTestCase):
         response = self.client.get(url)
         self.assertEqual(response.data['count'], 0)
 
+    def test_deploy_selected_rejects_unknown_ptype(self, mock_requests):
+        app_id = self.create_app()
+        response = self.client.post(f"/v2/apps/{app_id}/build", {
+            'image': 'autotest/example',
+            'stack': 'heroku-18',
+            'sha': 'a' * 40,
+            'procfile': {'web': 'node server.js'},
+        })
+        self.assertEqual(response.status_code, 201, response.data)
+        app = App.objects.get(id=app_id)
+        release = app.release_set.latest()
+
+        with mock.patch.object(app, 'list_deployments', return_value=[]):
+            with self.assertRaises(DryccException) as raised:
+                release.deploy_selected({'missing'})
+
+        self.assertEqual(str(raised.exception), 'process type missing is not exists')
+        response = self.client.post(
+            f"/v2/apps/{app_id}/releases/deploy/", {'ptypes': 'missing'})
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(response.data, {'error': {
+            'code': 'ERROR', 'message': 'process type missing is not exists'}})
+
     def test_release_rollback(self, mock_requests):
         app_id = self.create_app()
         app = App.objects.get(id=app_id)
@@ -309,7 +333,8 @@ class ReleaseTest(DryccTransactionTestCase):
         url = f"/v2/apps/{app_id}/releases/rollback/"
         response = self.client.post(url)
         self.assertEqual(response.status_code, 400, response.data)
-        self.assertEqual(response.data, {'detail': 'version cannot be below 0'})
+        self.assertEqual(response.data, {'error': {
+            'code': 'ERROR', 'message': 'version cannot be below 0'}})
         self.assertEqual(response.get('content-type'), 'application/json')
         # update the build to roll a new release
         url = f'/v2/apps/{app_id}/build'

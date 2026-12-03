@@ -55,6 +55,14 @@ class NamespacesTest(TestCase):
         # simple verify of data
         self.assertEqual(data['items'][2]['metadata']['name'], self.namespace)
 
+    def test_get_namespaces_with_field_selector(self):
+        response = self.scheduler.ns.get(fields={'metadata.name': self.namespace})
+        data = response.json()
+
+        self.assertEqual(response.status_code, 200, data)
+        self.assertEqual(
+            [item['metadata']['name'] for item in data['items']], [self.namespace])
+
     def test_get_namespace(self):
         with self.assertRaises(
             KubeHTTPException,

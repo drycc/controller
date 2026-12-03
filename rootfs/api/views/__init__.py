@@ -1,7 +1,11 @@
-"""
-Views module - split from views.py for better organization.
+"""HTTP view surface for the Controller API.
 
-This module exports all views from submodules for backwards compatibility.
+Each domain is implemented in its own submodule. This package re-exports the
+public views and ViewSets used by ``api.urls`` and existing ``api.views``
+imports. Add new public views to both the imports and ``__all__``; existing
+public names must remain re-exported for backwards compatibility.
+
+Domain behavior belongs in the submodules, never in this package initializer.
 """
 from api.views.health import ReadinessCheckView, LivenessCheckView
 from api.views.auth import AuthLoginView, AuthTokenView, auth, complete

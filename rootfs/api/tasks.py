@@ -1,160 +1,134 @@
-# Create your tasks here
-import uuid
+"""Celery entry points for controller work.
+
+Task payloads contain only JSON-compatible identifiers and scalars. Usage tasks
+are trigger-only: PostgreSQL remains the source of truth and lease recovery
+handles unexpected worker failures without a bounded Celery retry policy.
+"""
 import logging
-from typing import List, Dict
-from django.core import signals
+import requests
+from django.contrib.auth import get_user_model
 from celery import shared_task
 
 from api import utils, clients
 from api.exceptions import ServiceUnavailable
+from api.locks import DeployLock
+User = get_user_model()
 logger = logging.getLogger(__name__)
 
 
-@shared_task(
-    autoretry_for=(Exception, ),
-    retry_backoff=8,
-    retry_jitter=True,
-    retry_backoff_max=3600,
-    retry_kwargs={'max_retries': 32}
-)
-def send_usage(usage: List[Dict[str, str]]):
-    task_id = uuid.uuid4().hex
-    signals.request_started.send(sender=task_id)
-    try:
-        clients.ManagerAPI().send_usage(usage)
-    except Exception as e:
-        signals.got_request_exception.send(sender=task_id)
-        raise e
-    else:
-        signals.request_finished.send(sender=task_id)
+@shared_task
+def send_usage():
+    """Trigger one durable Usage outbox delivery batch."""
+    from api.usage import deliver_pending_usage
+
+    deliver_pending_usage()
 
 
-@shared_task(retry_kwargs={'max_retries': 3})
+@shared_task
 def send_app_log(app_id, msg, level=logging.INFO):
-    task_id = uuid.uuid4().hex
-    signals.request_started.send(sender=task_id)
-    try:
-        utils.send_app_log(app_id, msg, level)
-    except Exception as e:
-        signals.got_request_exception.send(sender=task_id)
-        raise e
-    else:
-        signals.request_finished.send(sender=task_id)
+    utils.send_app_log(app_id, msg, level)
 
 
 @shared_task(
     autoretry_for=(ServiceUnavailable, ),
+    retry_backoff=2,
+    retry_jitter=True,
+    retry_backoff_max=60,
     retry_kwargs={'max_retries': 3}
 )
-def scale_app(app, user, structure):
-    task_id = uuid.uuid4().hex
-    signals.request_started.send(sender=task_id)
+def scale_app(app_id: str, user_id: int, structure: dict):
+    from api.models.app import App
+
     try:
+        app = App.objects.get(id=app_id)
+        user = User.objects.get(pk=user_id)
         app.scale(user, structure)
-    except Exception as e:
-        signals.got_request_exception.send(sender=task_id)
-        raise e
-    else:
-        signals.request_finished.send(sender=task_id)
+    except (App.DoesNotExist, User.DoesNotExist) as e:
+        logger.warning("scale_app: %s", e)
 
 
-@shared_task(
-    autoretry_for=(ServiceUnavailable, ),
-    retry_kwargs={'max_retries': 3}
-)
-def run_pipeline(release, *args, **kwargs):
-    task_id = uuid.uuid4().hex
-    signals.request_started.send(sender=task_id)
+@shared_task
+def run_pipeline(
+        release_id: str, ptypes: list | None, force_deploy: bool = False,
+        lock_token: str | None = None, app_id: str | None = None):
+    from api.models.release import Release
+
     try:
-        release.app.pipeline(release, *args, **kwargs)
-    except Exception as e:
-        signals.got_request_exception.send(sender=task_id)
-        raise e
-    else:
-        signals.request_finished.send(sender=task_id)
+        release = Release.objects.get(pk=release_id)
+        release.app.pipeline(release, ptypes, force_deploy, lock_token=lock_token)
+    except Release.DoesNotExist as e:
+        # Old in-flight messages have no App id; their locks retain the normal TTL.
+        if app_id is not None:
+            DeployLock(app_id, owner=lock_token).release(ptypes)
+        logger.warning("run_pipeline: %s", e)
 
 
 @shared_task(
     autoretry_for=(ServiceUnavailable, ),
+    retry_backoff=2,
     retry_jitter=True,
+    retry_backoff_max=60,
     retry_kwargs={'max_retries': 3}
 )
-def restart_app(app, **kwargs):
-    task_id = uuid.uuid4().hex
-    signals.request_started.send(sender=task_id)
+def restart_app(app_id: str, ptype: str):
+    from api.models.app import App
+
     try:
-        app.restart(**kwargs)
-    except Exception as e:
-        signals.got_request_exception.send(sender=task_id)
-        raise e
-    else:
-        signals.request_finished.send(sender=task_id)
+        app = App.objects.get(id=app_id)
+        app.restart(type=ptype)
+    except App.DoesNotExist as e:
+        logger.warning("restart_app: %s", e)
 
 
 @shared_task(
     autoretry_for=(ServiceUnavailable, ),
+    retry_backoff=2,
     retry_jitter=True,
+    retry_backoff_max=60,
     retry_kwargs={'max_retries': 3}
 )
-def delete_pod(app, **kwargs):
-    task_id = uuid.uuid4().hex
-    signals.request_started.send(sender=task_id)
+def delete_pod(app_id: str, pod_name: str):
+    from api.models.app import App
+
     try:
-        app.delete_pod(**kwargs)
-    except Exception as e:
-        signals.got_request_exception.send(sender=task_id)
-        raise e
-    else:
-        signals.request_finished.send(sender=task_id)
+        app = App.objects.get(id=app_id)
+        app.delete_pod(pod_name=pod_name)
+    except App.DoesNotExist as e:
+        logger.warning("delete_pod: %s", e)
 
 
 @shared_task(
     autoretry_for=(ServiceUnavailable, ),
+    retry_backoff=2,
     retry_jitter=True,
+    retry_backoff_max=60,
     retry_kwargs={'max_retries': 3}
 )
-def mount_app(app, user, volume, path):
-    task_id = uuid.uuid4().hex
-    signals.request_started.send(sender=task_id)
+def mount_app(app_id: str, user_id: int, volume_id: str, path: dict):
+    from api.models.app import App
+    from api.models.volume import Volume
+
     try:
-        # merge mount volume path and remove keys if a null value is provided
-        for key, value in path.items():
-            if value is None:
-                if key not in volume.path:
-                    continue
-                volume.path.pop(key)
-            else:
-                volume.path[key] = value
-        volume.save()
-        structure = {}
-        for scale_type, replicas in app.structure.items():
-            if scale_type in path:
-                structure[scale_type] = replicas
-        app.mount(user, volume, structure)
-    except Exception as e:
-        signals.got_request_exception.send(sender=task_id)
-        logger.exception(e)
-    else:
-        signals.request_finished.send(sender=task_id)
+        app = App.objects.get(id=app_id)
+        user = User.objects.get(pk=user_id)
+        volume = Volume.objects.get(pk=volume_id, app=app)
+        app.mount(user, volume, path)
+    except (App.DoesNotExist, User.DoesNotExist, Volume.DoesNotExist) as e:
+        logger.warning("mount_app: %s", e)
 
 
 @shared_task(
     autoretry_for=(ServiceUnavailable, ),
+    retry_backoff=2,
+    retry_jitter=True,
+    retry_backoff_max=60,
     retry_kwargs={'max_retries': 3}
 )
-def dispatch_alert_message(usernames: List[str], message: Dict):
-    task_id = uuid.uuid4().hex
-    signals.request_started.send(sender=task_id)
+def dispatch_alert_message(username: str, message: dict):
     try:
-        client = clients.PassportAPI()
-        for username in usernames:
-            try:
-                client.send_message(username, message)
-            except Exception as e:
-                logger.warning("dispatch_alert_message: %s -> %s failed: %s",
-                               message.get("title"), username, e)
-    except Exception as e:
-        signals.got_request_exception.send(sender=task_id)
-        raise e
-    else:
-        signals.request_finished.send(sender=task_id)
+        clients.PassportAPI().send_message(username, message)
+    except requests.exceptions.RequestException as e:
+        if isinstance(e, requests.exceptions.HTTPError) and (
+                e.response.status_code != 429 and e.response.status_code < 500):
+            raise
+        raise ServiceUnavailable(str(e)) from e

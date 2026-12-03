@@ -1,8 +1,10 @@
+import json
+from unittest import mock
+
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from rest_framework.test import APIRequestFactory
 from rest_framework.exceptions import AuthenticationFailed
-from unittest import mock
 
 from api.authentication import DryccAuthentication
 from api.models.base import Token
@@ -216,3 +218,26 @@ class AuthenticationTest(DryccTransactionTestCase):
         request = self.factory.get('/', HTTP_AUTHORIZATION='token invalid_token_abc123')
         with self.assertRaisesMessage(AuthenticationFailed, "Invalid token."):
             self.auth.authenticate(request)
+
+
+class AuthTokenTest(DryccTransactionTestCase):
+
+    @mock.patch('api.views.auth.oauth_cache_manager.get_user')
+    def test_token_rejects_malformed_json(self, mock_get_user):
+        invalid_bodies = (
+            b'',
+            b'{',
+            b'\xff',
+            b'{}',
+            b'[]',
+            b'{"access_token": ["not-a-string"]}',
+        )
+
+        for body in invalid_bodies:
+            with self.subTest(body=body):
+                response = self.client.post(
+                    '/v2/auth/token/', data=body, content_type='application/json')
+                self.assertEqual(response.status_code, 400, response.content)
+                payload = json.loads(response.content)
+                self.assertEqual(payload['error']['code'], 'VALIDATION_ERROR')
+        mock_get_user.assert_not_called()

@@ -3,6 +3,7 @@ Admission webhook views.
 """
 import json
 from django.conf import settings
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
@@ -20,7 +21,11 @@ class AdmissionWebhookViewSet(GenericViewSet):
 
     def handle(self, request, **kwargs):
         key = kwargs['key']
-        data = json.loads(request.body.decode("utf8"))["request"]
+        try:
+            data = json.loads(request.body.decode("utf8"))["request"]
+            uid = data["uid"]
+        except (json.JSONDecodeError, UnicodeDecodeError, KeyError, TypeError) as exc:
+            raise ValidationError('Invalid AdmissionReview request') from exc
         if settings.CERT_KEY == key:
             allowed = True
             for admission_class in self.admission_classes:
@@ -34,7 +39,7 @@ class AdmissionWebhookViewSet(GenericViewSet):
             "apiVersion": "admission.k8s.io/v1",
             "kind": "AdmissionReview",
             "response": {
-                "uid": data["uid"],
+                "uid": uid,
                 "allowed": allowed,
             }
         })

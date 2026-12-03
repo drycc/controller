@@ -36,7 +36,7 @@ spec:
             {{- include "controller-job.envs" . | indent 12 }}
           containers:
           - image: {{.Values.imageRegistry}}/{{.Values.imageOrg}}/controller:{{.Values.imageTag}}
-            imagePullPolicy: {{.Values.pull_policy}}
+            imagePullPolicy: {{.Values.imagePullPolicy}}
             name: drycc-controller-upload-network-usage
             {{- if .Values.diagnosticMode.enabled }}
             command: {{- include "common.tplvalues.render" (dict "value" .Values.diagnosticMode.command "context" $) | nindent 14 }}
@@ -47,14 +47,13 @@ spec:
             - -c
             - python -u /workspace/manage.py upload_network_usage
             {{- end }}
-            {{- include "controller.envs" . | indent 12 }}
             {{- include "controller-job.envs" . | indent 12 }}
             volumeMounts:
             - name: controller-config
               readOnly: false
               mountPath: /etc/controller
           - image: {{.Values.imageRegistry}}/{{.Values.imageOrg}}/controller:{{.Values.imageTag}}
-            imagePullPolicy: {{.Values.pull_policy}}
+            imagePullPolicy: {{.Values.imagePullPolicy}}
             name: drycc-controller-upload-gateway-usage
             {{- if .Values.diagnosticMode.enabled }}
             command: {{- include "common.tplvalues.render" (dict "value" .Values.diagnosticMode.command "context" $) | nindent 14 }}
@@ -65,14 +64,13 @@ spec:
             - -c
             - python -u /workspace/manage.py upload_gateway_usage
             {{- end }}
-            {{- include "controller.envs" . | indent 12 }}
             {{- include "controller-job.envs" . | indent 12 }}
             volumeMounts:
             - name: controller-config
               readOnly: false
               mountPath: /etc/controller
           - image: {{.Values.imageRegistry}}/{{.Values.imageOrg}}/controller:{{.Values.imageTag}}
-            imagePullPolicy: {{.Values.pull_policy}}
+            imagePullPolicy: {{.Values.imagePullPolicy}}
             name: drycc-controller-upload-app-usage
             {{- if .Values.diagnosticMode.enabled }}
             command: {{- include "common.tplvalues.render" (dict "value" .Values.diagnosticMode.command "context" $) | nindent 14 }}
@@ -83,14 +81,13 @@ spec:
               - -c
               - python -u /workspace/manage.py upload_app_usage
             {{- end }}
-            {{- include "controller.envs" . | indent 12 }}
             {{- include "controller-job.envs" . | indent 12 }}
             volumeMounts:
             - name: controller-config
               readOnly: false
               mountPath: /etc/controller
           - image: {{.Values.imageRegistry}}/{{.Values.imageOrg}}/controller:{{.Values.imageTag}}
-            imagePullPolicy: {{.Values.pull_policy}}
+            imagePullPolicy: {{.Values.imagePullPolicy}}
             name: drycc-controller-upload-volume-usage
             {{- if .Values.diagnosticMode.enabled }}
             command: {{- include "common.tplvalues.render" (dict "value" .Values.diagnosticMode.command "context" $) | nindent 14 }}
@@ -101,7 +98,6 @@ spec:
             - -c
             - python -u /workspace/manage.py upload_volume_usage
             {{- end }}
-            {{- include "controller.envs" . | indent 12 }}
             {{- include "controller-job.envs" . | indent 12 }}
             volumeMounts:
             - name: controller-config

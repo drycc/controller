@@ -1,10 +1,15 @@
+from unittest import mock
+
 import requests_mock
 
 from django.core.cache import cache
 from django.contrib.auth import get_user_model
+from django.db import transaction
 
+from api.exceptions import ServiceUnavailable
 from api.models.app import App
 from api.tests import adapter, DryccTransactionTestCase
+from scheduler import KubeHTTPException
 
 User = get_user_model()
 
@@ -109,6 +114,8 @@ class TestAppSettings(DryccTransactionTestCase):
         self.assertEqual(response.status_code, 201, response.data)
         self.assertIn('cmd', response.data['autoscale'])
         self.assertEqual(response.data['autoscale'], scale['autoscale'])
+        app = App.objects.get(id=app_id)
+        self.assertEqual(app.scheduler.hpa.get(app_id, f'{app_id}-cmd').status_code, 200)
 
         # update
         scale = {'autoscale': {'cmd': {'min': 2, 'max': 8, 'cpu_percent': 45}}}
@@ -157,6 +164,105 @@ class TestAppSettings(DryccTransactionTestCase):
             {'autoscale': {'cmd': None}})
         self.assertEqual(response.status_code, 201, response.data)
         self.assertNotIn('cmd', response.data['autoscale'])
+
+    def test_failed_autoscale_can_be_retried(self, mock_requests):
+        app_id = self.create_app()
+        settings_url = f'/v2/apps/{app_id}/settings'
+        scale = {'autoscale': {'cmd': {'min': 2, 'max': 5, 'cpu_percent': 45}}}
+
+        with mock.patch.object(
+                App, 'autoscale', side_effect=ServiceUnavailable('HPA unavailable')):
+            response = self.client.post(settings_url, scale)
+
+        self.assertEqual(response.status_code, 503, response.data)
+        app = App.objects.get(id=app_id)
+        self.assertEqual(app.appsettings_set.latest().autoscale, {})
+
+        response = self.client.post(settings_url, scale)
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(
+            app.scheduler.hpa.get(app_id, f'{app_id}-cmd').status_code, 200)
+
+    def test_routable_and_autoscale_failures_compensate_independently(self, mock_requests):
+        scale = {'min': 2, 'max': 5, 'cpu_percent': 45}
+        for network_fails, autoscale_fails in ((True, False), (False, True), (True, True)):
+            with self.subTest(network_fails=network_fails, autoscale_fails=autoscale_fails):
+                app_id = self.create_app()
+                url = f'/v2/apps/{app_id}/settings'
+                data = {'routable': False, 'autoscale': {'cmd': scale}}
+                network_error = ServiceUnavailable('network refresh unavailable')
+                autoscale_error = ServiceUnavailable('HPA unavailable')
+                with mock.patch.object(
+                        App, 'refresh_networking',
+                        side_effect=network_error if network_fails else None) as refresh, \
+                        mock.patch.object(
+                            App, 'autoscale',
+                            side_effect=autoscale_error if autoscale_fails else None) as autoscale:
+                    response = self.client.post(url, data)
+
+                self.assertEqual(response.status_code, 503, response.data)
+                refresh.assert_called_once()
+                autoscale.assert_called_once()
+                settings = App.objects.get(id=app_id).appsettings_set.latest()
+                self.assertIs(settings.routable, network_fails)
+                self.assertEqual(settings.autoscale, {} if autoscale_fails else {'cmd': scale})
+
+                response = self.client.post(url, data)
+
+                self.assertEqual(response.status_code, 201, response.data)
+                settings = App.objects.get(id=app_id).appsettings_set.latest()
+                self.assertFalse(settings.routable)
+                self.assertEqual(settings.autoscale, {'cmd': scale})
+
+    def test_autoscale_waits_for_remaining_settings_validation(self, mock_requests):
+        app_id = self.create_app()
+        response = self.client.post(
+            f'/v2/apps/{app_id}/settings',
+            {
+                'autoscale': {'cmd': {'min': 2, 'max': 5, 'cpu_percent': 45}},
+                'label': {'missing': None},
+            },
+        )
+
+        self.assertEqual(response.status_code, 422, response.data)
+        app = App.objects.get(id=app_id)
+        with self.assertRaises(KubeHTTPException) as missing:
+            app.scheduler.hpa.get(app_id, f'{app_id}-cmd')
+        self.assertEqual(missing.exception.response.status_code, 404)
+
+    def test_autoscale_rollback_does_not_change_kubernetes(self, mock_requests):
+        app_id = self.create_app()
+        with self.assertRaises(RuntimeError):
+            with transaction.atomic():
+                response = self.client.post(
+                    f'/v2/apps/{app_id}/settings',
+                    {'autoscale': {'cmd': {'min': 2, 'max': 5, 'cpu_percent': 45}}},
+                )
+                self.assertEqual(response.status_code, 201, response.data)
+                raise RuntimeError('force rollback')
+
+        app = App.objects.get(id=app_id)
+        with self.assertRaises(KubeHTTPException) as missing:
+            app.scheduler.hpa.get(app_id, f'{app_id}-cmd')
+        self.assertEqual(missing.exception.response.status_code, 404)
+        self.assertNotIn('cmd', app.appsettings_set.latest().autoscale)
+
+    def test_invalid_autoscale_rules_are_not_persisted(self, mock_requests):
+        rules = [
+            {'run': {'min': 2, 'max': 5, 'cpu_percent': 45}},
+            {'cmd': {'min': 0, 'max': 5, 'cpu_percent': 45}},
+            {'cmd': {'min': 6, 'max': 5, 'cpu_percent': 45}},
+        ]
+        for autoscale in rules:
+            with self.subTest(autoscale=autoscale):
+                app_id = self.create_app()
+                response = self.client.post(
+                    f'/v2/apps/{app_id}/settings', {'autoscale': autoscale})
+
+                self.assertEqual(response.status_code, 400, response.data)
+                app = App.objects.get(id=app_id)
+                self.assertEqual(app.appsettings_set.latest().autoscale, {})
 
     def test_autoscale_validations(self, mock_requests):
         """

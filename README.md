@@ -19,6 +19,17 @@ The Controller is the central API server for [Drycc Workflow][workflow]. It is i
 * Configure an application
 * Create a new user
 
+# Deployment
+
+## Celery serializer and task signature upgrades
+
+This release changes task signatures as well as switching serialization to JSON, so old workers
+cannot safely consume messages from new producers. Apply the `0036_usageoutbox` database migration
+first; it is independent of the code switch. Then stop all task producers, drain both legacy pickle
+messages and tasks using the old signatures from the broker, and deploy workers and producers
+together before resuming the producers. Do not use a producer-first rolling upgrade for this
+release.
+
 # Development
 
 The Drycc project welcomes contributions from all developers. The high-level process for development matches many other open source projects. See below for an outline.

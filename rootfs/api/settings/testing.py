@@ -2,7 +2,6 @@ import random
 import string
 import os
 import multiprocessing
-from django.core import signals
 from api.settings.celery import app
 from api.settings.production import DATABASES, REST_FRAMEWORK
 from api.settings.production import *  # noqa
@@ -17,9 +16,6 @@ del REST_FRAMEWORK['DEFAULT_THROTTLE_CLASSES']
 multiprocessing.set_start_method('fork')
 # Monkey patch celery
 app.conf.update(task_always_eager=True)
-signals.request_started.send = lambda sender, **named: []
-signals.request_finished.send = lambda sender, **named: []
-signals.got_request_exception.send = lambda sender, **named: []
 
 # A boolean that turns on/off debug mode.
 # https://docs.djangoproject.com/en/1.11/ref/settings/#debug

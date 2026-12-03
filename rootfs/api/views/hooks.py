@@ -2,6 +2,7 @@
 Hook views for external integrations.
 """
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from rest_framework import status
@@ -88,8 +89,11 @@ class BuildHookViewSet(BaseServiceViewSet):
     serializer_class = serializers.BuildSerializer
 
     def create(self, request, *args, **kwargs):
-        self.app = get_object_or_404(models.app.App, id=request.data['receive_repo'])
-        self.user = request.user = get_object_or_404(User, username=request.data['receive_user'])
+        input_serializer = serializers.HookReceiveSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        data = input_serializer.validated_data
+        self.app = get_object_or_404(models.app.App, id=data['receive_repo'])
+        self.user = request.user = get_object_or_404(User, username=data['receive_user'])
         # check the user is authorized for this app
         if not permissions.HasAppAccess().has_object_permission(request, self, self.app):
             return Response(status=status.HTTP_403_FORBIDDEN)
@@ -113,8 +117,11 @@ class ConfigHookViewSet(BaseServiceViewSet):
     serializer_class = serializers.ConfigSerializer
 
     def create(self, request, *args, **kwargs):
-        app = get_object_or_404(models.app.App, id=request.data['receive_repo'])
-        request.user = get_object_or_404(User, username=request.data['receive_user'])
+        input_serializer = serializers.HookReceiveSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        data = input_serializer.validated_data
+        app = get_object_or_404(models.app.App, id=data['receive_repo'])
+        request.user = get_object_or_404(User, username=data['receive_user'])
         # check the user is authorized for this app
         if not permissions.HasAppAccess().has_object_permission(request, self, app):
             return Response(status=status.HTTP_403_FORBIDDEN)
@@ -137,7 +144,10 @@ class AlertsHookViewSet(BaseServiceViewSet):
         if usernames:
             from api.tasks import dispatch_alert_message
             for alert in payload.get("alerts") or []:
-                dispatch_alert_message.delay(usernames, alert)
+                for username in usernames:
+                    transaction.on_commit(
+                        lambda username=username, alert=alert: dispatch_alert_message.delay(
+                            username, alert))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @staticmethod

@@ -9,18 +9,29 @@ import logging
 from unittest import mock
 import random
 import requests
+import threading
+import time
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db import transaction
 from django.test.utils import override_settings
+from kombu.exceptions import OperationalError
 
 from api.models.app import App
 from api.models.base import PTYPE_WEB
+from api.models.build import Build
+from api.models.config import Config
+from api.models.domain import Domain
+from api.models.gateway import Gateway, Route
+from api.models.release import Release
+from api.models.service import Service
 from api.models.workspace import Workspace, WorkspaceMember
+from api.models.usage import UsageOutbox
 from scheduler import KubeException, KubeHTTPException
 
-from api.exceptions import DryccException
+from api.exceptions import DryccException, ServiceUnavailable
 from api.tests import adapter, DryccTestCase, DryccTransactionTestCase
 import requests_mock
 
@@ -139,6 +150,66 @@ class AppTest(DryccTestCase):
         response = self.client.delete(url)
         self.assertEqual(response.status_code, 204, response.data)
 
+    def test_app_delete_skips_all_dependency_networking_refreshes(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        Domain.objects.create(app=app, domain='delete.example.com', ptype=PTYPE_WEB)
+        service = Service.objects.create(
+            app=app, name='backend', ptype=PTYPE_WEB,
+            ports=[{
+                'name': 'tcp-5000', 'port': 5000, 'protocol': 'TCP', 'targetPort': 5000,
+            }],
+        )
+        Gateway.objects.create(
+            app=app, name='test-gateway', ports=[{'port': 8000, 'protocol': 'HTTP'}])
+        Route.objects.create(
+            app=app, name='test-route', kind='HTTPRoute',
+            rules=[{'backendRefs': [{
+                'kind': 'Service', 'name': service.name, 'port': 5000, 'weight': 100,
+            }]}],
+        )
+
+        with mock.patch.object(App, 'refresh_networking', autospec=True) as refresh:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.delete(f'/v2/apps/{app.id}')
+
+        self.assertEqual(response.status_code, 204, response.data)
+        refresh.assert_not_called()
+
+    def test_workspace_cascade_delete_skips_networking_refresh(self, mock_requests):
+        workspace_id = self._ensure_workspace_admin('delete-workspace')
+        app = App.objects.get(id=self.create_app(workspace=workspace_id))
+        Domain.objects.create(app=app, domain='workspace-delete.example.com', ptype=PTYPE_WEB)
+        Service.objects.create(
+            app=app, name='backend', ptype=PTYPE_WEB,
+            ports=[{
+                'name': 'tcp-5000', 'port': 5000, 'protocol': 'TCP', 'targetPort': 5000,
+            }],
+        )
+
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            with transaction.atomic():
+                Workspace.objects.get(id=workspace_id).delete()
+
+        self.assertGreater(len(callbacks), 0)
+        self.assertFalse(App.objects.filter(pk=app.pk).exists())
+
+    def test_app_queryset_delete_skips_networking_refresh(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        Domain.objects.create(app=app, domain='queryset-delete.example.com', ptype=PTYPE_WEB)
+        Service.objects.create(
+            app=app, name='backend', ptype=PTYPE_WEB,
+            ports=[{
+                'name': 'tcp-5000', 'port': 5000, 'protocol': 'TCP', 'targetPort': 5000,
+            }],
+        )
+
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            with transaction.atomic():
+                App.objects.filter(pk=app.pk).delete()
+
+        self.assertGreater(len(callbacks), 0)
+        self.assertFalse(App.objects.filter(pk=app.pk).exists())
+
     def test_app_name_length(self, mock_requests):
         """
         Test that the app name length cannot be longer than the maximum length dictated by
@@ -149,7 +220,11 @@ class AppTest(DryccTestCase):
         response = self.client.post('/v2/apps', body)
         self.assertEqual(
             response.data,
-            {'id': ['Ensure this field has no more than 63 characters.']}
+            {'error': {
+                'code': 'VALIDATION_ERROR',
+                'message': 'Validation failed',
+                'details': {'id': ['Ensure this field has no more than 63 characters.']},
+            }}
         )
         self.assertEqual(response.status_code, 400)
 
@@ -193,6 +268,26 @@ class AppTest(DryccTestCase):
             # assert logging with a different log level
             exp_msg = f"[{app_id}]: goodbye world"
             mock_logger.log.assert_any_call(logging.WARNING, exp_msg)
+
+    def test_log_broker_failure_preserves_local_logging(self, mock_requests):
+        app_id = self.create_app()
+        app = App.objects.get(id=app_id)
+        previous_disable = logging.root.manager.disable
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, previous_disable)
+
+        with mock.patch(
+                'api.tasks.send_app_log.delay',
+                side_effect=OperationalError('broker unavailable')), \
+                self.assertLogs('api.models.app', level='WARNING') as logs:
+            try:
+                app.log('still logged locally', logging.WARNING)
+            except OperationalError as error:
+                self.fail(f'log shipping escaped into the business path: {error}')
+
+        messages = [record.getMessage() for record in logs.records]
+        self.assertIn(f'[{app_id}]: still logged locally', messages)
+        self.assertTrue(any('Failed to queue application log' in message for message in messages))
 
     def test_app_errors(self, mock_requests):
         response = self.client.post('/v2/apps', {'id': 'camelCase'})
@@ -321,7 +416,8 @@ class AppTest(DryccTestCase):
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 400, response.data)
         self.assertEqual(
-            str(response.data["detail"]), 'no build available, please deploy a release')
+            str(response.data["error"]["message"]),
+            'no build available, please deploy a release')
 
     @mock.patch('api.models.app.App.run', _mock_run)
     @mock.patch('api.models.app.App.deploy', mock_none)
@@ -343,13 +439,52 @@ class AppTest(DryccTestCase):
         self.assertEqual(response.status_code, 400, response.data)
         self.assertEqual(
             response.data,
-            {'detail': 'command is a required field, or it can be defined in Procfile'}
+            {'error': {
+                'code': 'ERROR',
+                'message': 'command is a required field, or it can be defined in Procfile',
+            }}
         )
 
         # run command
         body = {'command': 'ls -al'}
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 204, response.data)
+
+    def test_run_rejects_invalid_input(self, mock_requests):
+        app_id = self.create_app()
+        url = f'/v2/apps/{app_id}/run'
+        invalid_bodies = [
+            ({'command': 'ls', 'timeout': 'soon'}, 'timeout'),
+            ({'command': 'ls', 'expires': {}}, 'expires'),
+            ({'command': ['ls']}, 'command'),
+            ({'command': 'ls', 'ptype': {}}, 'ptype'),
+        ]
+
+        for body, field in invalid_bodies:
+            with self.subTest(field=field):
+                response = self.client.post(url, body, format='json')
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertEqual(response.data['error']['code'], 'VALIDATION_ERROR')
+                self.assertIn(field, response.data['error']['details'])
+
+    def test_run_rejects_non_mapping_volumes(self, mock_requests):
+        app_id = self.create_app()
+        response = self.client.post(
+            f'/v2/apps/{app_id}/build',
+            {'image': 'autotest/example', 'stack': 'container'},
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+
+        for volumes in (['data'], 'data', 42):
+            with self.subTest(volumes=volumes):
+                response = self.client.post(
+                    f'/v2/apps/{app_id}/run',
+                    {'command': 'ls', 'volumes': volumes},
+                    format='json',
+                )
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertEqual(response.data['error']['code'], 'VALIDATION_ERROR')
+                self.assertIn('volumes', response.data['error']['details'])
 
     def test_run_failure(self, mock_requests):
         """Raise a KubeException via scheduler.run"""
@@ -510,6 +645,22 @@ class AppTest(DryccTestCase):
         )
         self.assertEqual(response.status_code, 403, response.data)
 
+    def test_transfer_api_requires_target_workspace_admin(self, mock_requests):
+        for role, expected_status in [(None, 404), ('member', 403), ('viewer', 403)]:
+            with self.subTest(role=role):
+                app_id = self.create_app(name=f'appxfer{role or "none"}')
+                destination = Workspace.objects.create(
+                    id=f'wsxfer{role or "none"}', email='destination@example.com')
+                if role:
+                    WorkspaceMember.objects.create(
+                        user=self.user, workspace=destination, role=role)
+
+                response = self.client.patch(
+                    f'/v2/apps/{app_id}', {'workspace': destination.id})
+
+                self.assertEqual(response.status_code, expected_status, response.data)
+                self.assertEqual(App.objects.get(id=app_id).workspace.id, self.workspace_id)
+
     def test_transfer_api_target_workspace_not_found(self, mock_requests):
         app_id = self.create_app(name='appxfer404')
         response = self.client.patch(
@@ -593,7 +744,8 @@ class AppTest(DryccTestCase):
         # deploy app to get verification
         url = "/v2/apps/{}/build".format(app_id)
         body = {'image': 'autotest/example', 'stack': 'container'}
-        response = self.client.post(url, body)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, body)
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data['image'], body['image'])
 
@@ -627,7 +779,8 @@ class AppTest(DryccTestCase):
         # deploy app to get verification
         url = "/v2/apps/{}/build".format(app_id)
         body = {'image': 'autotest/example', 'stack': 'container'}
-        response = self.client.post(url, body)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, body)
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data['image'], body['image'])
 
@@ -651,7 +804,8 @@ class AppTest(DryccTestCase):
         # deploy app to get verification
         url = "/v2/apps/{}/build".format(app_id)
         body = {'image': 'autotest/example', 'stack': 'container'}
-        response = self.client.post(url, body)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, body)
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data['image'], body['image'])
 
@@ -739,7 +893,8 @@ class AppTest(DryccTestCase):
             app.build_env_vars(app.release_set.latest(), PTYPE_WEB)
         data = {'image': 'autotest/example', 'stack': 'heroku-18'}
         url = f"/v2/apps/{app.id}/build"
-        response = self.client.post(url, data)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, data)
         self.assertEqual(response.status_code, 201, response.data)
         time_created = app.release_set.latest().created
         self.assertEqual(
@@ -755,7 +910,8 @@ class AppTest(DryccTestCase):
                     settings.DRYCC_DATETIME_FORMAT))
             })
         data['sha'] = 'abc1234'
-        response = self.client.post(url, data)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, data)
         self.assertEqual(response.status_code, 201, response.data)
         time_created = app.release_set.latest().created
         self.assertEqual(
@@ -771,12 +927,57 @@ class AppTest(DryccTestCase):
                     settings.DRYCC_DATETIME_FORMAT))
             })
 
+    def test_deploy_initializes_all_new_ptype_limits_before_usage(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        build = Build.objects.create(
+            app=app, image='autotest/example', stack='heroku-18', sha='a' * 40,
+            procfile={'worker-one': 'node worker.js', 'worker-two': 'node worker.js'})
+        release = Release.objects.create(
+            version=2, app=app, config=app.config_set.latest(), build=build)
+
+        with self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'), \
+                mock.patch('api.clients.PassportAPI.headers',
+                           new_callable=mock.PropertyMock, return_value={}), \
+                mock.patch('api.tasks.send_usage.delay'), \
+                mock.patch.object(App, '_deploy', autospec=True), \
+                mock.patch.object(App, 'clean'), \
+                mock.patch.object(Release, 'clean'):
+            app.deploy(release)
+
+        events = list(UsageOutbox.objects.values_list('payload', flat=True))
+        self.assertEqual(
+            {event['kwargs']['ptype'] for event in events}, {'worker-one', 'worker-two'})
+        self.assertTrue(all(event['name'] for event in events))
+        release.config.refresh_from_db()
+        self.assertEqual(
+            set(release.config.limits), {'web', 'run', 'worker-one', 'worker-two'})
+
+    def test_deploy_preserves_historical_release_config(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        original_config = app.config_set.latest()
+        build = Build.objects.create(
+            app=app, image='autotest/example', stack='heroku-18', sha='a' * 40,
+            procfile={'web': 'node server.js'})
+        release = Release.objects.create(
+            version=2, app=app, config=original_config, build=build)
+        Config.objects.create(
+            app=app, values=[{'name': 'LATEST_ONLY', 'value': 'true', 'group': 'global'}])
+
+        with mock.patch.object(App, '_deploy', autospec=True), \
+                mock.patch.object(App, 'clean'), \
+                mock.patch.object(Release, 'clean'):
+            app.deploy(release)
+
+        self.assertEqual(release.config.pk, original_config.pk)
+        self.assertEqual(release.config.values, [])
+
     def test_gather_app_settings(self, mock_requests):
         app = App.objects.create(workspace=Workspace.objects.get(id=self.workspace_id))
         app.save()
         data = {'image': 'autotest/example', 'stack': 'container'}
         url = f"/v2/apps/{app.id}/build"
-        response = self.client.post(url, data)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, data)
         self.assertEqual(response.status_code, 201, response.data)
         # Set some app settings
         url = f"/v2/apps/{app.id}/config"
@@ -790,7 +991,8 @@ class AppTest(DryccTestCase):
                 },
             ],
         }
-        response = self.client.post(url, body)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, body)
         self.assertEqual(response.status_code, 201, response.data)
         # Gather app settings
         s = app.gather_app_settings(
@@ -802,6 +1004,68 @@ class AppTest(DryccTestCase):
         self.assertEqual(s['deploy_batches'], 3)
         self.assertEqual(s['deploy_timeout'], 60)
         self.assertEqual(s['termination_grace_period_seconds'], 90)
+
+    def test_deploy_callbacks_do_not_release_unowned_ptypes(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        release = mock.Mock(version_name='v2')
+        prev_release = mock.Mock(version_name='v1')
+        with (
+            mock.patch.object(app, '_preflight_deploy'),
+            mock.patch.object(app, 'set_application_config'),
+            mock.patch.object(app, 'log'),
+            mock.patch.object(app, '_create_default_ingress'),
+            mock.patch('scheduler.KubeHTTPClient.deploy', return_value=None),
+            mock.patch('api.models.app.DeployLock') as deploy_lock,
+        ):
+            app._deploy(
+                {'web': {'routable': False}, 'worker': {'routable': False}},
+                None,
+                prev_release,
+                release,
+                False,
+                False,
+            )
+
+        deploy_lock.assert_not_called()
+
+    def test_deploy_rolls_back_after_all_tasks_finish(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        release = mock.Mock(version_name='v2')
+        prev_release = mock.Mock(version_name='v1')
+        worker_started = threading.Event()
+        worker_finished = threading.Event()
+        rollback_observations = []
+
+        def deploy(*args, **kwargs):
+            if kwargs['name'].endswith('-web'):
+                if not worker_started.wait(timeout=1):
+                    raise KubeException('worker did not start')
+                raise KubeException('deploy failed')
+            worker_started.set()
+            time.sleep(0.1)
+            worker_finished.set()
+
+        def rollback(*args):
+            rollback_observations.append(worker_finished.is_set())
+
+        with (
+            mock.patch.object(app, '_preflight_deploy'),
+            mock.patch.object(app, 'set_application_config'),
+            mock.patch.object(app, 'log'),
+            mock.patch.object(app, 'deploy', side_effect=rollback),
+            mock.patch('scheduler.KubeHTTPClient.deploy', side_effect=deploy),
+        ):
+            with self.assertRaises(ServiceUnavailable):
+                app._deploy(
+                    {'web': {'routable': False}, 'worker': {'routable': False}},
+                    None,
+                    prev_release,
+                    release,
+                    False,
+                    True,
+                )
+
+        self.assertEqual(rollback_observations, [True])
 
     def test_app_name_bad_regex(self, mock_requests):
         """

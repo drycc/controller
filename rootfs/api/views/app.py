@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from django.shortcuts import get_object_or_404
 
 from api import models, serializers
-from api.exceptions import AlreadyExists, DryccException
+from api.exceptions import DryccException
 from api.viewsets import BaseAppViewSet
 
 
@@ -25,12 +25,16 @@ class AppFilterViewSet(BaseAppViewSet):
         self.check_object_permissions(self.request, app)
         return app
 
-    def get_queryset(self, **kwargs):
-        app = self.get_app()
+    def get_queryset(self, app=None, **kwargs):
+        app = app or self.get_app()
         return self.model.objects.filter(app=app)
 
     def get_object(self, **kwargs):
-        return self.get_queryset(**kwargs).latest('created')
+        app = get_object_or_404(models.app.App, id=self.kwargs['id'])
+        obj = self.get_queryset(app=app, **kwargs).latest('created')
+        obj.app = app
+        self.check_object_permissions(self.request, obj)
+        return obj
 
     def create(self, request, **kwargs):
         # resolve app and check permissions before request validation
@@ -46,13 +50,18 @@ class ReleasableViewSet(AppFilterViewSet):
 
     def get_object(self):
         """Retrieve the object based on the latest release's value"""
+        app = get_object_or_404(models.app.App, id=self.kwargs['id'])
         version = self.request.query_params.get('version', '').lower().strip('v')
         if re.search("^[0-9]+$", version):
             release = get_object_or_404(
-                models.release.Release, app=self.get_app(), version=int(version))
+                models.release.Release, app=app, version=int(version))
         else:
-            release = models.release.Release.latest(self.get_app())
-        return getattr(release, self.model.__name__.lower())
+            release = models.release.Release.latest(app)
+        obj = getattr(release, self.model.__name__.lower())
+        permission_obj = obj if obj is not None else release
+        permission_obj.app = app
+        self.check_object_permissions(self.request, permission_obj)
+        return obj
 
 
 class AppViewSet(BaseAppViewSet):
@@ -94,10 +103,13 @@ class AppViewSet(BaseAppViewSet):
     @action(detail=True, methods=['post'])
     def run(self, request, **kwargs):
         app = self.get_object()
-        ptype = request.data.get('ptype', 'run')
-        command = request.data.get('command', '').split()
-        timeout = int(request.data.get('timeout', 3600))
-        expires = int(request.data.get('expires', 3600))
+        input_serializer = serializers.AppRunSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        data = input_serializer.validated_data
+        ptype = data['ptype']
+        command = data['command'].split()
+        timeout = data['timeout']
+        expires = data['expires']
         if expires == 0 or expires > settings.KUBERNETES_JOB_MAX_TTL_SECONDS_AFTER_FINISHED:
             expires = settings.KUBERNETES_JOB_MAX_TTL_SECONDS_AFTER_FINISHED
         if not command:
@@ -105,7 +117,7 @@ class AppViewSet(BaseAppViewSet):
         release = models.release.Release.latest(app)
         if release is None or release.build is None:
             raise DryccException('no build available, please deploy a release')
-        volumes = request.data.get('volumes', None)
+        volumes = data.get('volumes')
         if volumes:
             volumes = serializers.VolumeSerializer().validate_path(volumes)
         app.run(self.request.user, release.get_deploy_image(ptype),
@@ -141,8 +153,13 @@ class AppViewSet(BaseAppViewSet):
         workspace = request.data.get('workspace', '')
         if not workspace:
             raise ValidationError("workspace is required")
-        app.workspace = get_object_or_404(models.workspace.Workspace, id=workspace)
-        app.save()
+        workspace = get_object_or_404(
+            models.workspace.Workspace.objects.filter(workspacemember__user=request.user),
+            id=workspace,
+        )
+        if not workspace.has_member(request.user, role='admin'):
+            raise PermissionDenied("you must be an admin of the target workspace")
+        app.transfer_to(workspace)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @transaction.atomic
@@ -157,11 +174,6 @@ class BuildViewSet(ReleasableViewSet):
 
     def perform_create(self, serializer):
         build = serializer.save(app=self.app)
-        for ptype in build.ptypes:
-            image = build.get_image(ptype)
-            is_loopback = re.compile(r'^(localhost|127\.0\.0\.1)(:\d+)?/').match
-            if is_loopback(image):
-                raise DryccException("image must not use the loopback address")
         build.create_release(self.request.user)
 
 
@@ -174,21 +186,15 @@ class ConfigViewSet(ReleasableViewSet):
         if self.request.query_params.get('merge', 'true').lower() == 'true':
             return super().create(request, **kwargs)
         values = self.get_serializer().validate_values(request.data.get('values'))
-        config = self.model(app=self.get_app(), values=values)
-        old_config = config.previous()
-        if old_config and old_config.values:
-            replace_ptypes = {v['ptype'] for v in config.values if 'ptype' in v}
-            replace_groups = {v['group'] for v in config.values if 'group' in v}
-            config.merge_field("values", old_config, replace_ptypes, replace_groups)
-        config.save(ignore_update_fields=["values"])
-        self.post_save(config)
+        config = self.model.replace_values(self.get_app(), values, self.request.user)
         data = self.get_serializer(config).data
         headers = self.get_success_headers(data)
         return Response(data, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_create(self, serializer):
-        config = serializer.save(app=self.app)
-        self.post_save(config)
+        config = self.model(app=self.app, **serializer.validated_data)
+        config.publish(self.request.user)
+        serializer.instance = config
 
     def destroy(self, request, **kwargs):
         values_refs = self.get_serializer().validate_values_refs(
@@ -196,33 +202,8 @@ class ConfigViewSet(ReleasableViewSet):
         if not values_refs or not values_refs.values():
             raise DryccException("ptype or groups is required")
 
-        config = self.model(app=self.get_app(), values_refs={})
-        previous = config.previous()
-        old_values_refs = previous.values_refs.copy() if previous else {}
-        for ptype, old_groups in old_values_refs.items():
-            groups_to_delete = values_refs.get(ptype, [])
-            for group in old_groups:
-                if group not in groups_to_delete:
-                    if ptype not in config.values_refs:
-                        config.values_refs[ptype] = [group]
-                    elif group not in config.values_refs[ptype]:
-                        config.values_refs[ptype].append(group)
-        config.save(ignore_update_fields=["values_refs"])
-        self.post_save(config)
+        self.model.remove_values_refs(self.get_app(), values_refs, self.request.user)
         return Response(status=status.HTTP_200_OK)
-
-    def post_save(self, config):
-        latest_release = models.release.Release.latest(self.get_app())
-        try:
-            build = latest_release.build.merge(config) if latest_release.build else None
-            release = latest_release.new(self.request.user, config=config, build=build)
-            if release.build and config.app.appsettings_set.latest().autodeploy:
-                release.deploy(release.ptypes, False)
-        except BaseException as e:
-            config.delete()
-            if isinstance(e, AlreadyExists):
-                raise
-            raise DryccException(str(e)) from e
 
 
 class ReleaseViewSet(AppFilterViewSet):
@@ -232,8 +213,12 @@ class ReleaseViewSet(AppFilterViewSet):
 
     def get_object(self, **kwargs):
         """Get release by version always"""
-        qs = self.get_queryset(**kwargs)
-        return get_object_or_404(qs, version=self.kwargs['version'])
+        app = get_object_or_404(models.app.App, id=self.kwargs['id'])
+        qs = self.get_queryset(app=app, **kwargs)
+        release = get_object_or_404(qs, version=self.kwargs['version'])
+        release.app = app
+        self.check_object_permissions(self.request, release)
+        return release
 
     def get_queryset(self, **kwargs):
         ptypes = self.request.query_params.get('ptypes', '').strip()
@@ -251,14 +236,7 @@ class ReleaseViewSet(AppFilterViewSet):
         force_deploy = request.data.get("force", False)
         ptypes = set(
             [ptype for ptype in request.data.get("ptypes", "").split(",") if ptype])
-        if not ptypes:
-            ptypes = latest_release.ptypes
-        else:
-            invalid_ptypes = ptypes.difference(
-                latest_release.ptypes + [d["name"] for d in self.get_app().list_deployments()])
-            if len(invalid_ptypes) != 0:
-                raise DryccException(f"process type {','.join(invalid_ptypes)} is not exists")
-        latest_release.deploy(ptypes, force_deploy)
+        latest_release.deploy_selected(ptypes, force_deploy)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def rollback(self, request, **kwargs):

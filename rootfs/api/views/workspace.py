@@ -1,11 +1,10 @@
 """
 Workspace views.
 """
-import secrets
-
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework import status
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.renderers import JSONRenderer, TemplateHTMLRenderer
 from rest_framework.response import Response
@@ -77,11 +76,11 @@ class WorkspaceMemberViewSet(ModelViewSet):
 
     def get_object(self):
         """Override to get member by username and workspace id"""
-        workspace = get_object_or_404(models.workspace.Workspace, id=self.kwargs['id'])
-        return get_object_or_404(
-            models.workspace.WorkspaceMember,
-            workspace=workspace, user__username=self.kwargs['user']
+        member = get_object_or_404(
+            self.get_queryset(), user__username=self.kwargs['user']
         )
+        self.check_object_permissions(self.request, member)
+        return member
 
     @staticmethod
     def _only_member_workspace(member):
@@ -183,27 +182,19 @@ class WorkspaceInvitationViewSet(ModelViewSet):
             return render(request, 'workspace/workspace_invitation_accept.html', data)
         return Response(data)
 
-    def perform_create(self, serializer):
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         workspace = get_object_or_404(models.workspace.Workspace, id=self.kwargs['id'])
-        if not workspace.has_member(self.request.user, role='admin'):
+        if not workspace.has_member(request.user, role='admin'):
             raise PermissionDenied("Only workspace admins can create invitations")
-        email = serializer.validated_data['email']
-        user = User.objects.filter(email=email).first()
-        if user and workspace.has_member(user):
-            raise ValidationError("User is already a member of the workspace")
-        invitation = models.workspace.WorkspaceInvitation.objects.filter(
-            email=email, workspace=workspace, accepted=False
-        ).first()
-        if not invitation:
-            models.workspace.WorkspaceInvitation.objects.filter(
-                email=email, workspace=workspace, accepted=True
-            ).delete()
-            invitation = serializer.save(
-                token=secrets.token_hex(64), inviter=self.request.user, workspace=workspace)
-        if settings.EMAIL_HOST:
-            invitation.send_email(self.request)
-        else:
-            invitation.accept()
+        invitation, created = models.workspace.WorkspaceInvitation.issue(
+            workspace=workspace, inviter=request.user, request=request,
+            **serializer.validated_data)
+        data = self.get_serializer(invitation).data
+        headers = self.get_success_headers(data)
+        response_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        return Response(data, status=response_status, headers=headers)
 
     def destroy(self, request, *args, **kwargs):
         """Only admins can revoke invitations"""
