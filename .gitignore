@@ -47,3 +47,6 @@ vendor/
 client/_scripts/ci/bintray-ci.json
 .idea
 .vscode/
+
+# opencode omagents
+.omagents/

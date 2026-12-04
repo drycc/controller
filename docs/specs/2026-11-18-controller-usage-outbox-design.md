@@ -1,6 +1,6 @@
 # Controller Durable Usage Delivery Design
 
-**Date:** 2026-11-18\
+**Date:** 2026-11-18  
 **Status:** Target architecture; not implemented
 
 ## 1. Purpose
