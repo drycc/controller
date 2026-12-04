@@ -94,7 +94,7 @@ DRYCC_VOLUME_CLAIM_TEMPLATE = """
     "volumeMode": "Filesystem"
   }
 }
-{% elif type == 'nfs' %}
+{% elif type == 'nfs' or type == 'oss' %}
 {
   "metadata": {
     "annotations": {
@@ -114,24 +114,47 @@ DRYCC_VOLUME_CLAIM_TEMPLATE = """
     "volumeName": "{{volume_name}}"
   }
 }
-{% elif type == 'nfs' %}
+{% endif %}
+"""
+
+# OSS 静态 PV 模板：与 charts/controller/files/volume-template.json 的 oss 分支一致。
+DRYCC_VOLUME_TEMPLATE = """
+{% if type == 'oss' %}
 {
-  "metadata": {
-    "annotations": {
-      "billing.drycc.cc/type": "basic"
-    }
-  },
   "spec": {
+    "capacity": {
+      "storage": "65535Gi"
+    },
     "accessModes": [
       "ReadWriteMany"
     ],
     "storageClassName": "",
-    "resources": {
-      "requests": {
-        "storage": "{{size}}"
-      }
+    "claimRef": {
+      "namespace": "{{namespace}}",
+      "name": "{{volume_claim_name}}"
     },
-    "volumeName": "{{volume_name}}"
+    "mountOptions": [
+      "allow-delete",
+      {% if path_style %}
+      "force-path-style",
+      {% endif %}
+      {% if backend %}
+      "backend {{backend}}",
+      {% endif %}
+      "endpoint-url {{server}}"
+    ],
+    "csi": {
+      "driver": "s3.csi.drycc.cc",
+      "volumeHandle": "{{bucket}}",
+      "nodeStageSecretRef": {
+        "name": "{{secret_name}}",
+        "namespace": "{{namespace}}"
+      },
+      "nodePublishSecretRef": {
+        "name": "{{secret_name}}",
+        "namespace": "{{namespace}}"
+      }
+    }
   }
 }
 {% endif %}

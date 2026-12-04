@@ -73,6 +73,11 @@ class Volume(UuidAuditedModel):
             hexdigest[20:]
         ]))
 
+    @property
+    def oss_secret_name(self):
+        """OSS 卷的凭证 Secret 名（与 PV 的 secretRef 对应）。"""
+        return "{}-oss-creds".format(self.name)
+
     @transaction.atomic
     def save(self, *args, **kwargs):
         self.check_path()
@@ -180,6 +185,8 @@ class Volume(UuidAuditedModel):
     def delete_from_k8s(self):
         if self.type in settings.DRYCC_VOLUME_TEMPLATE:
             self._delete_pv()
+            if self.type == 'oss':
+                self._delete_oss_secret()
         self._delete_pvc()
 
     @staticmethod
@@ -198,8 +205,10 @@ class Volume(UuidAuditedModel):
             "type": self.type,
             "volume_claim_name": self.name,
             "namespace": self.app.id,
-            "volume_handle": "%s" % uuid.uuid4(),
+            "secret_name": self.oss_secret_name,
         })
+        if self.type == 'oss':
+            self._save_oss_secret()
         json_str = Template(settings.DRYCC_VOLUME_TEMPLATE).render(Context(kwds)).strip()
         if not json_str:
             return
@@ -219,6 +228,32 @@ class Volume(UuidAuditedModel):
             msg = 'There was a problem creating the volume ' \
                   '{} for {}'.format(self.pv_name, self.app_id)
             raise ServiceUnavailable(msg) from e
+
+    def _save_oss_secret(self):
+        """OSS 凭证写入 Secret，PV 通过 nodeStageSecretRef/nodePublishSecretRef 引用。"""
+        params = self.parameters.get(self.type, {})
+        data = {
+            'accessKeyID': params['access_key'],
+            'secretAccessKey': params['secret_key'],
+        }
+        try:
+            try:
+                self.scheduler.secret.get(self.app.id, self.oss_secret_name)
+                self.scheduler.secret.patch(self.app.id, self.oss_secret_name, data=data)
+            except KubeException as e:
+                handle_k8s_upsert_error(e)
+                self.scheduler.secret.create(self.app.id, self.oss_secret_name, data=data)
+        except KubeException as e:
+            msg = 'There was a problem creating the oss secret ' \
+                  '{} for {}'.format(self.oss_secret_name, self.app_id)
+            raise ServiceUnavailable(msg) from e
+
+    def _delete_oss_secret(self):
+        try:
+            self.scheduler.secret.get(self.app.id, self.oss_secret_name)
+            self.scheduler.secret.delete(self.app.id, self.oss_secret_name)
+        except KubeException as e:
+            logger.exception(e)
 
     def _delete_pv(self):
         try:

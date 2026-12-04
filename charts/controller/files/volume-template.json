@@ -39,15 +39,21 @@
       {% if path_style %}
       "force-path-style",
       {% endif %}
-      "aws-access-key-id {{access_key}}",
-      "aws-secret-access-key {{secret_key}}",
+      {% if backend %}
+      "backend {{backend}}",
+      {% endif %}
       "endpoint-url {{server}}"
     ],
     "csi": {
-      "driver": "s3.csi.aws.com",
-      "volumeHandle": "{{volume_handle}}",
-      "volumeAttributes": {
-        "bucketName": "{{bucket}}"
+      "driver": "s3.csi.drycc.cc",
+      "volumeHandle": "{{bucket}}",
+      "nodeStageSecretRef": {
+        "name": "{{secret_name}}",
+        "namespace": "{{namespace}}"
+      },
+      "nodePublishSecretRef": {
+        "name": "{{secret_name}}",
+        "namespace": "{{namespace}}"
       }
     }
   }

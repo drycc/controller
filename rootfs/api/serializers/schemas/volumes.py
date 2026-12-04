@@ -17,6 +17,7 @@ SCHEMA = {
                 "server": {"type": "string"},
                 "access_key": {"type": "string"},
                 "secret_key": {"type": "string"},
+                "backend": {"type": "string", "enum": ["mountpoint", "geesefs"]},
             },
             "required": ["bucket", "server", "access_key", "secret_key"],
         },

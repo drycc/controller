@@ -65,7 +65,7 @@ class FilerClient(object):
 
     def _create_job(self, username, password: str) -> str:
         job_name, k8s_volume = f"drycc-filer-{uuid.uuid4()}", {"name": self.volume.name}
-        if self.volume.type == "csi":
+        if self.volume.type in ("csi", "oss"):
             k8s_volume.update({"persistentVolumeClaim": {"claimName": self.volume.name}})
         else:
             k8s_volume.update(self.volume.parameters)

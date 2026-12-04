@@ -570,3 +570,110 @@ class VolumeTest(DryccTransactionTestCase):
             self.client.post('/v2/apps/{}/volumes'.format(app_id), data=_)
         out = self.call_command()
         self.assertIn(out, "done\n")
+
+    def test_oss_volume_provisioning(self, mock_requests):
+        """OSS 卷：PV 用自研 driver + secretRef，凭证落 Secret 而非 mountOptions。"""
+        app = App.objects.get(id=self.app_id)
+        with (
+            mock.patch('scheduler.resources.pv.PersistentVolume.create') as pv_create,
+            mock.patch('scheduler.resources.pv.PersistentVolume.get') as pv_get,
+            mock.patch('scheduler.resources.pvc.PersistentVolumeClaim.create'),
+            mock.patch('scheduler.resources.secret.Secret.create') as secret_create,
+            mock.patch('scheduler.resources.secret.Secret.get') as secret_get,
+        ):
+            not_found = mock.Mock(status_code=404, reason='Not Found')
+            not_found.json.return_value = {}
+            pv_get.side_effect = KubeHTTPException(not_found, 'get pv')
+            secret_get.side_effect = KubeHTTPException(not_found, 'get secret')
+            Volume.objects.create(
+                app=app, name='oss-vol', size='500G', type='oss',
+                parameters={'oss': {
+                    'server': 'https://play.min.io', 'bucket': 'builds',
+                    'access_key': 'AK', 'secret_key': 'SK', 'backend': 'geesefs',
+                }})
+
+        pv_create.assert_called_once()
+        spec = pv_create.call_args.kwargs['spec']
+        csi = spec['csi']
+        self.assertEqual(csi['driver'], 's3.csi.drycc.cc')
+        self.assertEqual(csi['volumeHandle'], 'builds')
+        self.assertNotIn('volumeAttributes', csi)
+        for ref in ('nodeStageSecretRef', 'nodePublishSecretRef'):
+            self.assertEqual(csi[ref]['name'], 'oss-vol-oss-creds')
+            self.assertEqual(csi[ref]['namespace'], app.id)
+        mount_options = spec['mountOptions']
+        self.assertIn('backend geesefs', mount_options)
+        self.assertIn('endpoint-url https://play.min.io', mount_options)
+        for option in mount_options:
+            self.assertNotIn('aws-', option)
+            self.assertNotIn('AK', option)
+            self.assertNotIn('SK', option)
+
+        secret_create.assert_any_call(
+            app.id, 'oss-vol-oss-creds',
+            data={'accessKeyID': 'AK', 'secretAccessKey': 'SK'})
+
+    def test_oss_volume_default_backend(self, mock_requests):
+        """不传 backend 时 mountOptions 不含 backend 条目（driver 默认 mountpoint）。"""
+        app = App.objects.get(id=self.app_id)
+        with (
+            mock.patch('scheduler.resources.pv.PersistentVolume.create') as pv_create,
+            mock.patch('scheduler.resources.pv.PersistentVolume.get') as pv_get,
+            mock.patch('scheduler.resources.pvc.PersistentVolumeClaim.create'),
+            mock.patch('scheduler.resources.secret.Secret.create'),
+            mock.patch('scheduler.resources.secret.Secret.get') as secret_get,
+        ):
+            not_found = mock.Mock(status_code=404, reason='Not Found')
+            not_found.json.return_value = {}
+            pv_get.side_effect = KubeHTTPException(not_found, 'get pv')
+            secret_get.side_effect = KubeHTTPException(not_found, 'get secret')
+            Volume.objects.create(
+                app=app, name='oss-vol', size='500G', type='oss',
+                parameters={'oss': {
+                    'server': 'https://play.min.io', 'bucket': 'builds',
+                    'access_key': 'AK', 'secret_key': 'SK',
+                }})
+
+        mount_options = pv_create.call_args.kwargs['spec']['mountOptions']
+        self.assertFalse(any(opt.startswith('backend ') for opt in mount_options))
+
+    def test_oss_volume_invalid_backend(self, mock_requests):
+        """非法 backend 被 schema 拒绝。"""
+        response = self.client.post(
+            '/v2/apps/{}/volumes'.format(self.app_id),
+            data={
+                'name': 'oss-vol', 'size': '500G', 'type': 'oss',
+                'parameters': {'oss': {
+                    'server': 'https://play.min.io', 'bucket': 'builds',
+                    'access_key': 'AK', 'secret_key': 'SK', 'backend': 's3fs',
+                }},
+            })
+        self.assertEqual(response.status_code, 400, response.data)
+
+    def test_oss_volume_delete_cleans_secret(self, mock_requests):
+        """删除 OSS 卷时同时清理 PV/PVC 与凭证 Secret。"""
+        app = App.objects.get(id=self.app_id)
+        with (
+            mock.patch('scheduler.resources.pv.PersistentVolume.create'),
+            mock.patch('scheduler.resources.pv.PersistentVolume.get') as pv_get,
+            mock.patch('scheduler.resources.pvc.PersistentVolumeClaim.create'),
+            mock.patch('scheduler.resources.secret.Secret.create'),
+            mock.patch('scheduler.resources.secret.Secret.get') as secret_get,
+        ):
+            not_found = mock.Mock(status_code=404, reason='Not Found')
+            not_found.json.return_value = {}
+            pv_get.side_effect = KubeHTTPException(not_found, 'get pv')
+            secret_get.side_effect = KubeHTTPException(not_found, 'get secret')
+            volume = Volume.objects.create(
+                app=app, name='oss-vol', size='500G', type='oss',
+                parameters={'oss': {
+                    'server': 'https://play.min.io', 'bucket': 'builds',
+                    'access_key': 'AK', 'secret_key': 'SK',
+                }})
+
+        with (
+            mock.patch('scheduler.resources.secret.Secret.delete') as secret_delete,
+            mock.patch('scheduler.resources.secret.Secret.get'),
+        ):
+            volume.delete()
+        secret_delete.assert_called_once_with(app.id, 'oss-vol-oss-creds')
