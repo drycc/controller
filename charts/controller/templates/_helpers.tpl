@@ -56,13 +56,18 @@ env:
       name: controller-creds
       key: valkey-url
 {{- else if .Values.valkey.enabled }}
+- name: VALKEY_USERNAME
+  valueFrom:
+    secretKeyRef:
+      name: valkey-creds
+      key: username
 - name: VALKEY_PASSWORD
   valueFrom:
     secretKeyRef:
       name: valkey-creds
       key: password
 - name: DRYCC_VALKEY_URL
-  value: "redis://:$(VALKEY_PASSWORD)@drycc-valkey:16379/0"
+  value: "redis://$(VALKEY_USERNAME):$(VALKEY_PASSWORD)@drycc-valkey:16379/0"
 {{- end }}
 {{- if (.Values.databaseReplicaUrl) }}
 - name: DRYCC_DATABASE_REPLICA_URL
