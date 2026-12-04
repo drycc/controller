@@ -1,5 +1,8 @@
+from unittest import mock
+
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db import transaction
 
 from api.models.app import App
 from api.models.base import PTYPE_WEB
@@ -104,7 +107,8 @@ class CertificateUseCase1Test(DryccTestCase):
             {}
         )
         self.assertEqual(response.status_code, 400, response.data)
-        self.assertEqual(response.data, {'detail': 'domain is a required field'})
+        self.assertEqual(response.data, {'error': {
+            'code': 'ERROR', 'message': 'domain is a required field'}})
 
         # Assert data
         response = self.client.get('{}/{}'.format(self.url, self.name))
@@ -144,6 +148,53 @@ class CertificateUseCase1Test(DryccTestCase):
         self.assertEqual(response.status_code, 405, response.content)
         response = self.client.patch(self.url)
         self.assertEqual(response.status_code, 405, response.content)
+
+    def test_domain_delete_defers_secret_deletion_until_commit(self):
+        certificate = Certificate.objects.create(
+            app=self.app, name=self.name, certificate=self.cert, key=self.key)
+        self.domain.certificate = certificate
+        self.domain.save()
+        domain_id = self.domain.pk
+
+        with mock.patch.object(
+                Certificate, 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+            secret = scheduler.return_value.secret
+            with self.captureOnCommitCallbacks(execute=True) as rollback_callbacks:
+                with self.assertRaisesRegex(RuntimeError, 'force rollback'):
+                    with transaction.atomic():
+                        self.domain.delete()
+                        raise RuntimeError('force rollback')
+
+            self.domain = Domain.objects.get(pk=domain_id)
+            self.assertEqual(self.domain.certificate, certificate)
+            self.assertEqual(rollback_callbacks, [])
+            secret.get.assert_not_called()
+            secret.delete.assert_not_called()
+
+            with self.captureOnCommitCallbacks(execute=True):
+                self.domain.delete()
+
+        self.assertFalse(Domain.objects.filter(pk=domain_id).exists())
+        secret.get.assert_called_once_with(self.app.id, certificate.certname)
+        secret.delete.assert_called_once_with(self.app.id, certificate.certname)
+
+    def test_reattachment_in_detach_transaction_preserves_secret(self):
+        certificate = Certificate.objects.create(
+            app=self.app, name=self.name, certificate=self.cert, key=self.key)
+        certificate.attach(domain=str(self.domain))
+
+        with mock.patch.object(
+                Certificate, 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+            secret = scheduler.return_value.secret
+            secret.get.return_value.json.return_value = {
+                'data': {'tls.crt': self.cert, 'tls.key': self.key},
+            }
+            with self.captureOnCommitCallbacks(execute=True):
+                with transaction.atomic():
+                    certificate.detach(domain=str(self.domain))
+                    certificate.attach(domain=str(self.domain))
+
+            secret.delete.assert_not_called()
 
     def test_delete_certificate(self):
         """Destroying a certificate should generate a 204 response"""

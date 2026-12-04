@@ -24,7 +24,7 @@ class EventTest(TestCase):
         return self.scheduler.events.create(
             namespace,
             name,
-            message,
+            message=message,
             **kwargs
         )
 
@@ -33,6 +33,7 @@ class EventTest(TestCase):
         self.assertEqual(response.status_code, 201)
 
     def test_get_events(self):
-        # test success
+        self.create_event("test-event", "test-event")
         response = self.scheduler.events.get("test-event", "test-event")
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['metadata']['name'], 'test-event')

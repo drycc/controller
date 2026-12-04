@@ -3,16 +3,15 @@ Addon views.
 """
 from django.shortcuts import get_object_or_404
 from rest_framework import status
-from rest_framework.exceptions import NotFound
 from rest_framework.mixins import ListModelMixin, RetrieveModelMixin
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
 from api import models, serializers
-from api.utils import get_scheduler, jsonpath
+from api.utils import get_scheduler
+from scheduler.datautils import jsonpath
 from api.views.app import AppFilterViewSet
-from scheduler import KubeException
 
 
 class AddonClassViewSet(ListModelMixin, RetrieveModelMixin, GenericViewSet):
@@ -44,15 +43,12 @@ class AddonClassViewSet(ListModelMixin, RetrieveModelMixin, GenericViewSet):
     def get_object(self):
         name = self.kwargs['name']
         scheduler = get_scheduler()
-        try:
-            response = scheduler.addonclasses.get(name, ignore_exception=False)
-        except KubeException:
-            raise NotFound(f"AddonClass '{name}' not found")
+        response = scheduler.addonclasses.get(name, ignore_exception=False)
         return self.filter_item(response.json())
 
     def get_queryset(self):
         scheduler = get_scheduler()
-        response = scheduler.addonclasses.get()
+        response = scheduler.addonclasses.get(ignore_exception=False)
         return [self.filter_item(item) for item in response.json().get('items', [])]
 
     def list(self, request, *args, **kwargs):
@@ -98,9 +94,12 @@ class AddonConnectionViewSet(AppFilterViewSet):
     """A viewset for addon connection scoped under an application."""
 
     def get_object(self):
-        app = self.get_app()
-        return get_object_or_404(
+        app = get_object_or_404(models.app.App, id=self.kwargs['id'])
+        instance = get_object_or_404(
             models.addon.AddonInstance, app=app, name=self.kwargs['name'])
+        instance.app = app
+        self.check_object_permissions(self.request, instance)
+        return instance
 
     def retrieve(self, request, *args, **kwargs):
         data = self.get_object().get_conn()

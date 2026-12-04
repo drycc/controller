@@ -1,8 +1,8 @@
 import base64
+import hashlib
 from django.db import models
 from rest_framework.exceptions import ValidationError
 from django.contrib.auth import get_user_model
-from api.utils import fingerprint
 from .base import UuidAuditedModel
 
 User = get_user_model()
@@ -14,6 +14,15 @@ def validate_base64(value):
         base64.b64decode(value.split()[1])
     except Exception as e:
         raise ValidationError('Key contains invalid base64 chars') from e
+
+
+def fingerprint(key):
+    """
+    Return the fingerprint for an SSH Public Key
+    """
+    key = base64.b64decode(key.strip().split()[1].encode('ascii'))
+    fp_plain = hashlib.md5(key).hexdigest()
+    return ':'.join(a + b for a, b in zip(fp_plain[::2], fp_plain[1::2]))
 
 
 class Key(UuidAuditedModel):

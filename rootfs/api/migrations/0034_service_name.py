@@ -1,4 +1,4 @@
-import api.utils
+import api.validators
 from django.db import migrations, models
 
 
@@ -26,7 +26,7 @@ class Migration(migrations.Migration):
                 db_index=True,
                 max_length=63,
                 null=True,
-                validators=[api.utils.validate_label],
+                validators=[api.validators.validate_label],
             ),
         ),
         migrations.RunPython(backfill_service_names, migrations.RunPython.noop),
@@ -40,7 +40,7 @@ class Migration(migrations.Migration):
             field=models.CharField(
                 db_index=True,
                 max_length=63,
-                validators=[api.utils.validate_label],
+                validators=[api.validators.validate_label],
             ),
         ),
         migrations.AlterUniqueTogether(

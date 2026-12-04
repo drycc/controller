@@ -99,6 +99,8 @@ env:
   value: "postgres://$(DRYCC_PG_USER):$(DRYCC_PG_PASSWORD)@drycc-database-replica:5432/controller"
 {{- end }}
 {{- if (.Values.workflowManagerUrl) }}
+- name: WORKFLOW_MANAGER_URL
+  value: {{ .Values.workflowManagerUrl | quote }}
 {{- end }}
 - name: POD_IP
   valueFrom:

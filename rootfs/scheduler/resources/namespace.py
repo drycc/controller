@@ -1,4 +1,3 @@
-from scheduler.exceptions import KubeHTTPException
 from scheduler.resources import Resource
 import copy
 
@@ -6,52 +5,33 @@ import copy
 class Namespace(Resource):
     short_name = 'ns'
 
-    def get(self, name=None, **kwargs):
-        """
-        Fetch a single Namespace or a list
-        """
-        url = '/namespaces'
-        args = []
-        if name is not None:
-            args.append(name)
-            url += '/{}'
-            message = 'get Namespace "{}"'
-        else:
-            message = 'get Namespaces'
+    def get(self, name=None, ignore_exception=False, **kwargs):
+        """Fetch a single Namespace or a list."""
+        url = self._resource_url(None, 'namespaces', name)
+        message, args = self._resource_message('get', None, name)
+        return self._get_response(url, ignore_exception, message, *args, **kwargs)
 
-        url = self.api(url, *args)
-        response = self.http_get(url, params=self.query_params(**kwargs))
-        if self.unhealthy(response.status_code):
-            args.reverse()  # error msg is in reverse order
-            raise KubeHTTPException(response, message, *args)
-
-        return response
-
-    def create(self, namespace, **kwargs):
+    def create(self, name, ignore_exception=False, **kwargs):
         # labels that represent the namespace
         labels = copy.deepcopy(kwargs.get('labels', {}))
         labels.update({'heritage': 'drycc'})
 
-        url = self.api("/namespaces")
+        url = self._resource_url(None, 'namespaces')
         data = {
             "kind": "Namespace",
             "apiVersion": self.api_version,
             "metadata": {
-                "name": namespace,
+                "name": name,
                 "labels": labels,
             }
         }
 
         response = self.http_post(url, json=data)
-        if not response.status_code == 201:
-            raise KubeHTTPException(response, "create Namespace {}".format(namespace))
-
+        self._raise_for_status(
+            response, ignore_exception, 'create Namespace "{}"', name, expected_status=201)
         return response
 
-    def delete(self, namespace, **kwargs):
-        url = self.api("/namespaces/{}", namespace)
-        response = self.http_delete(url)
-        if not kwargs.get('ignore_exception', False) and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, 'delete Namespace "{}"', namespace)
-
-        return response
+    def delete(self, name, ignore_exception=False, **kwargs):
+        url = self._resource_url(None, 'namespaces', name)
+        message, args = self._resource_message('delete', None, name)
+        return self._delete_response(url, ignore_exception, message, *args)

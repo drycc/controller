@@ -201,7 +201,9 @@ class CertificateTest(DryccTestCase):
         )
         self.assertEqual(response.status_code, 400, response.data)
         # Match partial since parser details may vary.
-        self.assertIn('Could not load certificate', response.data['certificate'][0])
+        self.assertIn(
+            'Could not load certificate',
+            response.data['error']['details']['certificate'][0])
 
     def test_load_invalid_cert(self):
         """Inject a cert that can't be parsed."""
@@ -226,7 +228,9 @@ class CertificateTest(DryccTestCase):
         )
         self.assertEqual(response.status_code, 400, response.data)
         # Match partial since parser details may vary.
-        self.assertIn('Could not load private key', response.data['key'][0])
+        self.assertIn(
+            'Could not load private key',
+            response.data['error']['details']['key'][0])
 
     def test_load_invalid_key(self):
         """Inject a private key that can't be parsed."""
@@ -274,7 +278,9 @@ class CertificateTest(DryccTestCase):
             }
         )
         self.assertEqual(response.status_code, 400, response.data)
-        self.assertIn('Certificate and private key do not match!', response.data[0])
+        self.assertIn(
+            'Certificate and private key do not match!',
+            response.data['error']['details'][0])
 
     def test_certificate_persists_subject_and_issuer(self):
         """Persisted certificate metadata should reflect x509 subject and issuer."""

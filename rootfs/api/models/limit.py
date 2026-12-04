@@ -2,7 +2,7 @@ import logging
 from functools import partial
 from django.db import models
 from django.contrib.auth import get_user_model
-from api.utils import validate_json
+from api.validators import validate_json
 from .base import AuditedModel
 
 

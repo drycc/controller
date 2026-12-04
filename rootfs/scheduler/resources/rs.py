@@ -9,38 +9,6 @@ class ReplicaSet(Resource):
     api_version = 'apps/v1'
     short_name = 'rs'
 
-    def get(self, namespace, name=None, **kwargs):
-        """
-        Fetch a single ReplicaSet or a list
-        """
-        url = '/namespaces/{}/replicasets'
-        args = [namespace]
-        if name is not None:
-            args.append(name)
-            url += '/{}'
-            message = 'get ReplicaSet "{}" in Namespace "{}"'
-        else:
-            message = 'get ReplicaSets in Namespace "{}"'
-
-        url = self.api(url, *args)
-        response = self.http_get(url, params=self.query_params(**kwargs))
-        if self.unhealthy(response.status_code):
-            args.reverse()  # error msg is in reverse order
-            raise KubeHTTPException(response, message, *args)
-
-        return response
-
-    def delete(self, namespace, name):
-        url = self.api("/namespaces/{}/replicasets/{}", namespace, name)
-        response = self.http_delete(url)
-        if self.unhealthy(response.status_code):
-            raise KubeHTTPException(
-                response,
-                'delete ReplicationController "{}" in Namespace "{}"', name, namespace
-            )
-
-        return response
-
     def scale(self, namespace, name, desired, timeout):
         rs = self.get(namespace, name).json()
 

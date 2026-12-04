@@ -4,10 +4,20 @@ Unit tests for the Drycc api app.
 
 Run the tests with "./manage.py test api"
 """
+from unittest import mock
+
+import requests_mock
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.management import call_command
+from django.db import IntegrityError, transaction
+
+from api.exceptions import DryccException, ServiceUnavailable
+from api.models.app import App
+from api.models.volume import Volume
+from api.models.usage import UsageOutbox
 from api.tests import adapter, DryccTransactionTestCase
-import requests_mock
+from scheduler import KubeException, KubeHTTPException
 
 User = get_user_model()
 
@@ -103,6 +113,177 @@ class VolumeTest(DryccTransactionTestCase):
         }
         self.assertEqual(response.data, expected | response.data)
 
+    def test_k8s_upsert_does_not_create_after_get_failure(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        volume = Volume(app=app, name='myvolume', size='500G')
+        operations = [('pv', volume._save_pv), ('pvc', volume._save_pvc)]
+        for resource_name, refresh in operations:
+            for status_code in (403, 500, None):
+                with self.subTest(resource=resource_name, status_code=status_code):
+                    if status_code is None:
+                        error = KubeException('network failure')
+                    else:
+                        response = mock.Mock(status_code=status_code, reason='failure')
+                        response.json.return_value = {}
+                        error = KubeHTTPException(response, 'get resource')
+                    with mock.patch.object(
+                            Volume, 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+                        resource = getattr(scheduler.return_value, resource_name)
+                        resource.get.side_effect = error
+                        with self.settings(DRYCC_VOLUME_TEMPLATE='{"spec": {}}'):
+                            with self.assertRaises(ServiceUnavailable) as raised:
+                                refresh()
+                        self.assertIs(raised.exception.__cause__, error)
+                        resource.create.assert_not_called()
+
+    def test_k8s_upsert_creates_after_not_found(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        volume = Volume(app=app, name='myvolume', size='500G')
+        operations = [('pv', volume._save_pv), ('pvc', volume._save_pvc)]
+        for resource_name, refresh in operations:
+            with self.subTest(resource=resource_name):
+                response = mock.Mock(status_code=404, reason='Not Found')
+                response.json.return_value = {}
+                with mock.patch.object(
+                        Volume, 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+                    resource = getattr(scheduler.return_value, resource_name)
+                    resource.get.side_effect = KubeHTTPException(response, 'get resource')
+                    with self.settings(DRYCC_VOLUME_TEMPLATE='{"spec": {}}'):
+                        refresh()
+                    resource.create.assert_called_once()
+
+    def test_conflicting_path_does_not_write_kubernetes(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        with (
+            self.settings(DRYCC_VOLUME_TEMPLATE='{"spec": {"csi": {}}}'),
+            mock.patch('scheduler.resources.pv.PersistentVolume.create') as pv_create,
+            mock.patch('scheduler.resources.pv.PersistentVolume.patch') as pv_patch,
+            mock.patch('scheduler.resources.pvc.PersistentVolumeClaim.create') as pvc_create,
+            mock.patch('scheduler.resources.pvc.PersistentVolumeClaim.patch') as pvc_patch,
+        ):
+            Volume.objects.create(
+                app=app, name='myvolume', size='500G', path={'web': '/data'})
+            volume = Volume(
+                app=app, name='conflicting', size='500G', path={'web': '/data'})
+            for write in (pv_create, pv_patch, pvc_create, pvc_patch):
+                write.reset_mock()
+
+            with self.assertRaises(DryccException):
+                volume.save()
+
+            for write in (pv_create, pv_patch, pvc_create, pvc_patch):
+                write.assert_not_called()
+        self.assertFalse(Volume.objects.filter(app=app, name=volume.name).exists())
+
+    def test_broker_failure_does_not_block_volume_provisioning(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        with (
+            self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'),
+            mock.patch('api.clients.PassportAPI.headers',
+                       new_callable=mock.PropertyMock, return_value={}),
+            mock.patch('api.tasks.send_usage.delay',
+                       side_effect=RuntimeError('broker unavailable')),
+            mock.patch.object(Volume, 'save_to_k8s', autospec=True) as provision,
+        ):
+            Volume.objects.create(app=app, name='myvolume', size='500G')
+
+        provision.assert_called_once()
+
+    def test_usage_enrollment_failure_is_logged_and_periodically_reconciled(
+            self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        with (
+            self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'),
+            mock.patch('api.clients.PassportAPI.headers',
+                       new_callable=mock.PropertyMock, return_value={}),
+            mock.patch('api.models.volume.enqueue_usage',
+                       side_effect=IntegrityError('usage database unavailable')) as enroll,
+            mock.patch('api.models.volume.logger.exception') as log_error,
+        ):
+            volume = Volume.objects.create(app=app, name='data', size='1G')
+
+        enroll.assert_called_once()
+        log_error.assert_called_once()
+        self.assertIn('Usage enrollment failed for Volume', log_error.call_args.args[0])
+        self.assertTrue(Volume.objects.filter(pk=volume.pk).exists())
+        self.assertEqual(UsageOutbox.objects.count(), 0)
+
+        item = {
+            'metric': {
+                'namespace': self.app_id,
+                'persistentvolumeclaim': 'data',
+                'storageclass': 'csi',
+            },
+            'value': [1700000000, '1073741824'],
+        }
+        module = 'api.management.commands.upload_volume_usage'
+        with (
+            self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'),
+            mock.patch('api.clients.PassportAPI.headers',
+                       new_callable=mock.PropertyMock, return_value={}),
+            mock.patch.object(App.objects, 'all', return_value=[app]),
+            mock.patch(f'{module}.monitor.query_volume_usage',
+                       new=mock.AsyncMock(return_value=[item])),
+            mock.patch('api.tasks.send_usage.delay'),
+        ):
+            call_command('upload_volume_usage')
+
+        row = UsageOutbox.objects.get()
+        self.assertEqual(row.payload['type'], 'volume')
+        self.assertEqual(row.payload['usage'], 1073741824.0)
+        self.assertEqual(row.payload['kwargs'], {'persistentvolumeclaim': 'data'})
+
+    def test_failed_manager_enabled_create_deletes_row_and_defers_usage(self, mock_requests):
+        url = f'/v2/apps/{self.app_id}/volumes'
+        data = {'name': 'retry-volume', 'size': '500G'}
+        with (
+            self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'),
+            mock.patch('api.clients.PassportAPI.headers',
+                       new_callable=mock.PropertyMock, return_value={}),
+            mock.patch('api.clients.ManagerAPI.get_workspace_status',
+                       return_value=(True, None)),
+            mock.patch('api.clients.ManagerAPI.get_user_status', return_value=(True, None)),
+            mock.patch('api.tasks.send_usage.delay') as send_usage,
+            mock.patch.object(
+                Volume, 'save_to_k8s', autospec=True,
+                side_effect=ServiceUnavailable('volume provisioning unavailable')),
+        ):
+            response = self.client.post(url, data)
+
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertFalse(Volume.objects.filter(name=data['name']).exists())
+        self.assertEqual(UsageOutbox.objects.count(), 0)
+        send_usage.assert_not_called()
+
+        with (
+            self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'),
+            mock.patch('api.clients.PassportAPI.headers',
+                       new_callable=mock.PropertyMock, return_value={}),
+            mock.patch('api.clients.ManagerAPI.get_workspace_status',
+                       return_value=(True, None)),
+            mock.patch('api.clients.ManagerAPI.get_user_status', return_value=(True, None)),
+            mock.patch('api.tasks.send_usage.delay') as send_usage,
+        ):
+            response = self.client.post(url, data)
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertTrue(Volume.objects.filter(name=data['name']).exists())
+        self.assertEqual(UsageOutbox.objects.count(), 1)
+        send_usage.assert_called_once_with()
+
+    def test_deleted_volume_is_not_provisioned_after_commit(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        with (
+            mock.patch.object(Volume, 'save_to_k8s', autospec=True) as provision,
+            mock.patch.object(Volume, 'delete_from_k8s'),
+        ):
+            with transaction.atomic():
+                volume = Volume.objects.create(app=app, name='myvolume', size='500G')
+                volume.delete()
+
+        self.assertFalse(Volume.objects.filter(app=app, name='myvolume').exists())
+        provision.assert_not_called()
+
     def test_volume_expand_archived_app(self, mock_requests):
         response = self.client.post(
             '/v2/apps/{}/volumes'.format(self.app_id),
@@ -136,6 +317,40 @@ class VolumeTest(DryccTransactionTestCase):
         response = self.client.get(url)
         expected = [res['name'] for res in response.data['results']]
         self.assertEqual(sorted([_['name'] for _ in data]), sorted(expected))
+
+    def test_volume_expand_size_validation(self, mock_requests):
+        response = self.client.post(
+            '/v2/apps/{}/volumes'.format(self.app_id),
+            data={'name': 'myvolume', 'size': '500G'},
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        url = '/v2/apps/{}/volumes/myvolume'.format(self.app_id)
+
+        for size in ('16385G', 'invalid', 1024, None):
+            data = {} if size is None else {'size': size}
+            with self.subTest(size=size):
+                response = self.client.patch(url, data)
+                self.assertEqual(response.status_code, 400, response.data)
+                response = self.client.get(url)
+                self.assertEqual(response.data['size'], '500G')
+
+    def test_failed_expand_restores_size_for_retry(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        volume = Volume.objects.create(app=app, name='myvolume', size='500G')
+
+        with mock.patch(
+                'scheduler.resources.pvc.PersistentVolumeClaim.patch',
+                side_effect=KubeException('resize denied')):
+            with self.assertRaises(ServiceUnavailable):
+                with transaction.atomic():
+                    volume.expand('1000G')
+
+        volume.refresh_from_db()
+        self.assertEqual(volume.size, '500G')
+
+        volume.expand('800G')
+        volume.refresh_from_db()
+        self.assertEqual(volume.size, '800G')
 
     def test_volume_expand(self, mock_requests):
         """
@@ -211,6 +426,51 @@ class VolumeTest(DryccTransactionTestCase):
         self.assertEqual(
             sorted([_['name'] for _ in data if _['name'] != 'myvolume1']),
             sorted(expected))  # noqa
+
+    def test_mount_model_merges_path_and_patches_target_ptype(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        volume = Volume.objects.create(app=app, name='myvolume', size='500G')
+        self.build_deploy(self.app_id)
+        app.refresh_from_db()
+        worker_name = app.get_deploy_name('worker')
+        worker = app.scheduler.deployment.get(self.app_id, worker_name).json()
+        worker_version = worker['metadata']['resourceVersion']
+
+        app.mount(self.user, volume, {'web': '/data/web1'})
+
+        volume.refresh_from_db()
+        self.assertEqual(volume.path, {'web': '/data/web1'})
+        web = app.scheduler.deployment.get(
+            self.app_id, app.get_deploy_name('web')).json()
+        pod_spec = web['spec']['template']['spec']
+        self.assertIn(
+            {'name': 'myvolume', 'mountPath': '/data/web1'},
+            pod_spec['containers'][0]['volumeMounts'])
+        worker = app.scheduler.deployment.get(self.app_id, worker_name).json()
+        self.assertEqual(worker['metadata']['resourceVersion'], worker_version)
+
+        app.mount(self.user, volume, {'web': None})
+
+        volume.refresh_from_db()
+        self.assertEqual(volume.path, {})
+        web = app.scheduler.deployment.get(
+            self.app_id, app.get_deploy_name('web')).json()
+        pod_spec = web['spec']['template']['spec']
+        self.assertNotIn(
+            'myvolume', [mount['name'] for mount in pod_spec['containers'][0]['volumeMounts']])
+        self.assertNotIn('myvolume', [item['name'] for item in pod_spec['volumes']])
+        worker = app.scheduler.deployment.get(self.app_id, worker_name).json()
+        self.assertEqual(worker['metadata']['resourceVersion'], worker_version)
+
+    def test_mount_model_persists_path_before_release_validation(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        volume = Volume.objects.create(app=app, name='myvolume', size='500G')
+
+        with self.assertRaises(DryccException):
+            app.mount(self.user, volume, {'web': '/data/web1'})
+
+        volume.refresh_from_db()
+        self.assertEqual(volume.path, {'web': '/data/web1'})
 
     def test_volume_mount(self, mock_requests):
         # create

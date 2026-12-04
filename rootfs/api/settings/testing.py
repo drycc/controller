@@ -17,6 +17,8 @@ del REST_FRAMEWORK['DEFAULT_THROTTLE_CLASSES']
 multiprocessing.set_start_method('fork')
 # Monkey patch celery
 app.conf.update(task_always_eager=True)
+# Suppress request lifecycle signals: the test client records got_request_exception
+# into client.exc_info, which otherwise leaks into subsequent requests' checks.
 signals.request_started.send = lambda sender, **named: []
 signals.request_finished.send = lambda sender, **named: []
 signals.got_request_exception.send = lambda sender, **named: []

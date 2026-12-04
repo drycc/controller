@@ -85,6 +85,21 @@ class WorkspaceMemberTest(DryccTestCase):
         self.client.post('/v2/workspaces', {'id': 'testmembers', 'email': 'test@example.com'})
         self.workspace = Workspace.objects.get(id='testmembers')
 
+    def test_member_can_retrieve_member(self):
+        response = self.client.get(
+            f'/v2/workspaces/testmembers/members/{self.user.username}'
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['role'], 'admin')
+
+    def test_non_member_cannot_retrieve_member(self):
+        token2 = self.get_or_create_token(self.user2)
+        self.client.credentials(HTTP_AUTHORIZATION='Token ' + token2)
+        response = self.client.get(
+            f'/v2/workspaces/testmembers/members/{self.user.username}'
+        )
+        self.assertEqual(response.status_code, 404, response.data)
+
     def test_member_management(self):
         # Add member via DB (since POST /members is not supported, users join via invitations)
         WorkspaceMember.objects.create(user=self.user2, workspace=self.workspace, role='member')
@@ -168,6 +183,27 @@ class WorkspaceInvitationTest(DryccTestCase):
             f'/v2/workspaces/testinvite/invitations/{invitation2.token}'
         )
         self.assertEqual(response.status_code, 204, response.data)
+
+    @mock.patch('api.models.workspace.send_mail')
+    def test_duplicate_invitation_returns_existing_invitation(self, mock_send_mail):
+        response = self.client.post(
+            '/v2/workspaces/testinvite/invitations', {'email': self.user2.email}
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        invitation = WorkspaceInvitation.objects.get(email=self.user2.email)
+
+        response = self.client.post(
+            '/v2/workspaces/testinvite/invitations', {'email': self.user2.email}
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['id'], invitation.id)
+        self.assertEqual(response.data['token'], invitation.token)
+        self.assertEqual(response.data['inviter'], invitation.inviter.username)
+        self.assertEqual(response.data['workspace'], invitation.workspace.id)
+        self.assertEqual(
+            WorkspaceInvitation.objects.filter(
+                email=self.user2.email, workspace=self.workspace).count(), 1)
 
     @mock.patch('api.models.workspace.send_mail')
     def test_invitation_accept_browser(self, mock_send_mail):

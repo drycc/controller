@@ -1,3 +1,15 @@
+"""HTTP clients for the external Passport and Manager services.
+
+PassportAPI manages OAuth2 client-credentials tokens and sends user messages.
+ManagerAPI uses Passport authentication for usage delivery and cached user or
+workspace status checks. Authentication, permissions, signals, tasks, and the
+Usage outbox call these clients instead of constructing service requests.
+
+Client secrets and bearer tokens must never be logged or exposed in API
+responses, model or task payloads, or application error messages. Callers must
+preserve ManagerAPI's existing timeout, cache, and fail-open status semantics.
+"""
+
 import logging
 import requests
 import urllib.parse
@@ -21,10 +33,10 @@ class PassportAPI(object):
         self.base_url = settings.DRYCC_PASSPORT_URL.rstrip("/")
 
     @property
-    def headers(self) -> str:
+    def headers(self) -> Dict[str, str]:
         token = cache.get(self.TOKEN_CACHE_KEY)
         if token and self.get_scopes(token) == set(settings.DRYCC_PASSPORT_SCOPES.split()):
-            return token
+            return self._build_headers(token)
         resp = requests.post(
             f"{self.base_url}/oauth/token/",
             data={
@@ -40,6 +52,10 @@ class PassportAPI(object):
         token = body["access_token"]
         ttl = max(int(body.get("expires_in", 3600)) - self.TOKEN_REFRESH_LEEWAY, 60)
         cache.set(self.TOKEN_CACHE_KEY, token, timeout=ttl)
+        return self._build_headers(token)
+
+    @staticmethod
+    def _build_headers(token: str) -> Dict[str, str]:
         return {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
@@ -88,16 +104,35 @@ class ManagerAPI(object):
 
     @property
     def enabled(self):
-        return settings.WORKFLOW_MANAGER_URL is not None
+        manager_url = settings.WORKFLOW_MANAGER_URL
+        return isinstance(manager_url, str) and bool(manager_url.strip())
 
     def send_usage(self, usage: List[Dict[str, str]]):
-        if not self.enabled:
+        manager_url = settings.WORKFLOW_MANAGER_URL
+        if not manager_url or not manager_url.strip():
             logger.info("WORKFLOW_MANAGER_URL is not set, skipping send_usage")
             return
         url = f"{self.base_url}/usage/"
-        return requests.post(url=url, json=usage, headers=self.headers, timeout=self.timeout)
+        resp = requests.post(
+            url=url,
+            json=usage,
+            headers=self.headers,
+            timeout=self.timeout,
+            allow_redirects=False,
+        )
+        resp.raise_for_status()
+        if resp.status_code != 202:
+            raise requests.exceptions.HTTPError(
+                f"Expected HTTP 202, got {resp.status_code}", response=resp)
+        return resp.json()
 
     def get_status(self, resource_type: str, resource_id: str):
+        """Check resource status, failing open only for request timeouts.
+
+        Responses, including the synthetic allow result for timeouts, are cached for
+        settings.DRYCC_CACHE_USER_TIME seconds (1800 by default). Missing is_active
+        defaults to allowing access.
+        """
         if not self.enabled:
             logger.info("WORKFLOW_MANAGER_URL is not set, skipping get_status")
             return True, None

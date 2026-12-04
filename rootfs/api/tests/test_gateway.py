@@ -2,18 +2,28 @@ import os
 import json
 import string
 import random
+from collections import Counter
+from unittest import mock
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from jsonschema.exceptions import ValidationError
 
 from api.models.app import App
+from api.exceptions import ServiceUnavailable
 from api.models.base import PTYPE_WEB
 from api.models.build import Build
+from api.models.domain import Domain
 from api.models.gateway import Gateway, Route
 from api.models.release import Release
-from api.utils import validate_json
+from api.models.service import Service
+from api.models.tls import TLS
+from api.management.commands.load_db_state_to_k8s import Command
+from api.validators import validate_json
 from api.tests import TEST_ROOT, DryccTransactionTestCase
 from api.serializers.schemas.rules import SCHEMA as RULES_SCHEMA
+from scheduler import KubeException, KubeHTTPException
 
 User = get_user_model()
 
@@ -134,6 +144,183 @@ class GatewayTest(BaseGatewayTest):
         self.create_gateway(app_id, 'bing-gateway', 8000, "HTTP")
         response = self.client.get('/v2/apps/{}/gateways/'.format(app_id))
         self.assertEqual(response.data["count"], 1, response.data)
+
+    def test_create_gateway_with_empty_ports(self):
+        app_id = self.create_app()
+        self.client.raise_request_exception = False
+        response = self.client.put(
+            f'/v2/apps/{app_id}/gateways/empty-gateway/',
+            {'name': 'empty-gateway', 'ports': []},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 204, response.content)
+        gateway = Gateway.objects.filter(app__id=app_id, name='empty-gateway')
+        self.assertFalse(gateway.exists())
+
+    def test_gateway_upsert_refreshes_k8s_once(self):
+        app_id = self.create_app()
+        with mock.patch.object(
+                Gateway, 'refresh_to_k8s', autospec=True) as refresh:
+            self.create_gateway(app_id, 'bing-gateway', 8000, 'HTTP')
+        self.assertEqual(refresh.call_count, 1)
+
+    def create_network(self, domain=False, auto_tls=False, certificate=False):
+        app = App.objects.get(id=self.create_app())
+        Service.objects.create(
+            app=app,
+            name='backend',
+            ptype=PTYPE_WEB,
+            ports=[{
+                'name': 'tcp-5000', 'port': 5000, 'protocol': 'TCP', 'targetPort': 5000,
+            }],
+        )
+        Gateway.objects.create(
+            app=app, name=app.id, ports=[{'port': 80, 'protocol': 'HTTP'}])
+        Gateway.objects.create(
+            app=app, name='other-gateway', ports=[{'port': 8443, 'protocol': 'HTTPS'}])
+        for name in (app.id, 'other-route'):
+            Route.objects.create(
+                app=app,
+                name=name,
+                kind='HTTPRoute',
+                rules=[{'backendRefs': [{
+                    'kind': 'Service', 'name': 'backend', 'port': 5000, 'weight': 100,
+                }]}],
+            )
+        if certificate:
+            self.create_tls_domain(app.id)
+        elif domain:
+            Domain.objects.create(app=app, domain='network.example.com', ptype=PTYPE_WEB)
+        if auto_tls:
+            TLS.objects.create(app=app, certs_auto_enabled=True)
+        return app
+
+    def assert_refreshed_once(self, refresh, names):
+        calls = Counter(call.args[0].name for call in refresh.call_args_list)
+        self.assertEqual(calls, Counter({name: 1 for name in names}))
+
+    def test_tls_change_refreshes_each_network_resource_once(self):
+        app = self.create_network(domain=True)
+        with (
+            mock.patch.object(TLS, 'refresh_issuer_to_k8s', autospec=True),
+            mock.patch.object(TLS, 'refresh_certificate_to_k8s', autospec=True) as certificate,
+            mock.patch.object(Gateway, 'refresh_to_k8s', autospec=True) as gateways,
+            mock.patch.object(Route, 'refresh_to_k8s', autospec=True) as routes,
+        ):
+            TLS.objects.create(app=app, certs_auto_enabled=True)
+
+        self.assertEqual(certificate.call_count, 1)
+        self.assert_refreshed_once(gateways, [app.id, 'other-gateway'])
+        self.assert_refreshed_once(routes, [app.id, 'other-route'])
+
+    def test_domain_change_refreshes_each_network_resource_once(self):
+        app = self.create_network(auto_tls=True)
+        with (
+            mock.patch.object(TLS, 'refresh_certificate_to_k8s', autospec=True) as certificate,
+            mock.patch.object(Gateway, 'refresh_to_k8s', autospec=True) as gateways,
+            mock.patch.object(Route, 'refresh_to_k8s', autospec=True) as routes,
+        ):
+            Domain.objects.create(app=app, domain='first.example.com', ptype=PTYPE_WEB)
+
+        self.assertEqual(certificate.call_count, 1)
+        self.assert_refreshed_once(gateways, [app.id, 'other-gateway'])
+        self.assert_refreshed_once(routes, [app.id, 'other-route'])
+
+    def test_gateway_change_refreshes_each_dependency_once(self):
+        app = self.create_network(domain=True)
+        gateway = Gateway.objects.get(app=app, name='other-gateway')
+        with (
+            mock.patch.object(TLS, 'refresh_certificate_to_k8s', autospec=True) as certificate,
+            mock.patch.object(Gateway, 'refresh_to_k8s', autospec=True) as gateways,
+            mock.patch.object(Route, 'refresh_to_k8s', autospec=True) as routes,
+        ):
+            gateway.save()
+
+        self.assertEqual(certificate.call_count, 1)
+        self.assert_refreshed_once(gateways, ['other-gateway'])
+        self.assert_refreshed_once(routes, [app.id, 'other-route'])
+
+    def test_domain_change_uses_bounded_networking_queries(self):
+        app = self.create_network(certificate=True)
+        with CaptureQueriesContext(connection) as queries:
+            Domain.objects.create(app=app, domain='second.example.com', ptype=PTYPE_WEB)
+
+        # Domain.save() contributes BEGIN/INSERT/COMMIT; the deferred App reload adds one
+        # SELECT and the networking snapshot adds five more.
+        self.assertLessEqual(len(queries), 9, queries.captured_queries)
+
+    def test_gateway_refresh_queries_tls_and_domains_once(self):
+        app = self.create_network(certificate=True)
+        gateway = Gateway.objects.get(app=app, name='other-gateway')
+        gateway.app = app
+        with CaptureQueriesContext(connection) as queries:
+            gateway.refresh_to_k8s()
+
+        self.assertLessEqual(len(queries), 2, queries.captured_queries)
+
+    def test_route_save_queries_services_once(self):
+        app = self.create_network()
+        route = Route.objects.get(app=app, name='other-route')
+        route.app = app
+        with (
+            mock.patch.object(Route, 'refresh_to_k8s', autospec=True),
+            CaptureQueriesContext(connection) as queries,
+        ):
+            route.save()
+
+        self.assertLessEqual(len(queries), 2, queries.captured_queries)
+
+    def k8s_upsert_cases(self):
+        app = App.objects.get(id=self.create_app())
+        Domain.objects.create(app=app, domain='upsert.example.com', ptype=PTYPE_WEB)
+        gateway = Gateway(
+            app=app, name='tcp-gateway', ports=[{'port': 8000, 'protocol': 'TCP'}])
+        listener_gateway = Gateway(
+            app=app, name='http-gateway', ports=[{'port': 8000, 'protocol': 'HTTP'}])
+        route = Route(app=app, name='test-route', kind='HTTPRoute')
+        return [
+            ('gateway', gateway, 'gateways', gateway.refresh_to_k8s),
+            ('listener set', listener_gateway, 'listenersets',
+             lambda: listener_gateway._refresh_listener_set('HTTP', 8000)),
+            ('route', route, 'httproute', lambda: route._refresh_to_k8s([], [])),
+            ('HTTPS redirect', route, 'httproute',
+             lambda: route._https_enforced_to_k8s([])),
+        ]
+
+    def test_k8s_upsert_does_not_create_after_get_failure(self):
+        for name, model, resource_name, refresh in self.k8s_upsert_cases():
+            for status_code in (403, 500, None):
+                with self.subTest(resource=name, status_code=status_code):
+                    if status_code is None:
+                        error = KubeException('network failure')
+                    else:
+                        response = mock.Mock(status_code=status_code, reason='failure')
+                        response.json.return_value = {}
+                        error = KubeHTTPException(response, 'get resource')
+                    with mock.patch.object(
+                            type(model), 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+                        resource = getattr(scheduler.return_value, resource_name)
+                        resource.get.side_effect = error
+                        with self.assertRaises(ServiceUnavailable) as raised:
+                            refresh()
+                        self.assertIs(raised.exception.__cause__, error)
+                        resource.create.assert_not_called()
+
+    def test_k8s_upsert_creates_after_not_found(self):
+        for name, model, resource_name, refresh in self.k8s_upsert_cases():
+            with self.subTest(resource=name):
+                response = mock.Mock(status_code=404, reason='Not Found')
+                response.json.return_value = {}
+                error = KubeHTTPException(response, 'get resource')
+                with mock.patch.object(
+                        type(model), 'scheduler', new_callable=mock.PropertyMock) as scheduler:
+                    scheduler.return_value.listenersets.get.return_value.json.return_value = {
+                        'items': []
+                    }
+                    resource = getattr(scheduler.return_value, resource_name)
+                    resource.get.side_effect = error
+                    refresh()
+                    resource.create.assert_called_once()
 
     def test_add_gateway_port(self):
         app_id = self.create_app()
@@ -281,6 +468,84 @@ class GatewayTest(BaseGatewayTest):
         response = self.client.get('/v2/apps/{}/gateways/'.format(app_id))
         self.assertEqual(response.data["count"], 0, response.data)
 
+    def test_delete_gateway_refreshes_issuer_parent_refs(self):
+        app_id = self.create_app()
+        self.create_gateway(app_id, 'bing-gateway-1', 8000, 'HTTP')
+        self.create_gateway(app_id, 'bing-gateway-2', 8001, 'HTTP')
+
+        response = self.client.delete(
+            f'/v2/apps/{app_id}/gateways/bing-gateway-1/')
+        self.assertEqual(response.status_code, 204, response.data)
+
+        app = App.objects.get(id=app_id)
+        response = app.scheduler.issuer.get(app_id, app_id)
+        parent_refs = response.json()['spec']['acme']['solvers'][0][
+            'http01']['gatewayHTTPRoute']['parentRefs']
+        self.assertEqual(parent_refs, [{
+            'group': 'gateway.networking.k8s.io',
+            'kind': 'Gateway',
+            'name': 'bing-gateway-2',
+        }])
+
+    def test_failed_gateway_delete_is_logged_and_reconciled(self):
+        app_id = self.create_app()
+        self.create_gateway(app_id, 'bing-gateway-1', 8000, 'HTTP')
+        self.create_gateway(app_id, 'bing-gateway-2', 8001, 'HTTP')
+        app = App.objects.get(id=app_id)
+        app.refresh_networking(issuer=True)
+
+        with mock.patch.object(
+                App, 'refresh_networking',
+                side_effect=ServiceUnavailable('network refresh unavailable')), \
+                mock.patch('api.signals.logger.exception') as log_exception:
+            response = self.client.delete(f'/v2/apps/{app_id}/gateways/bing-gateway-1/')
+
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertFalse(Gateway.objects.filter(name='bing-gateway-1').exists())
+        log_exception.assert_called()
+        issuer = app.scheduler.issuer.get(app_id, app_id).json()
+        parent_refs = issuer['spec']['acme']['solvers'][0][
+            'http01']['gatewayHTTPRoute']['parentRefs']
+        self.assertEqual({ref['name'] for ref in parent_refs}, {
+            'bing-gateway-1', 'bing-gateway-2'})
+
+        Command().save_apps()
+
+        issuer = app.scheduler.issuer.get(app_id, app_id).json()
+        parent_refs = issuer['spec']['acme']['solvers'][0][
+            'http01']['gatewayHTTPRoute']['parentRefs']
+        self.assertEqual(parent_refs, [{
+            'group': 'gateway.networking.k8s.io',
+            'kind': 'Gateway',
+            'name': 'bing-gateway-2',
+        }])
+
+    def test_failed_routable_refresh_restores_route_for_retry(self):
+        app_id = self.create_app_with_domain_and_deploy()
+        route = Route.objects.get(app__id=app_id, name=app_id)
+        self.assertTrue(route.routable)
+
+        with mock.patch.object(
+                Route, 'refresh_to_k8s',
+                side_effect=ServiceUnavailable('route refresh unavailable')):
+            response = self.client.post(
+                f'/v2/apps/{app_id}/settings', {'routable': False})
+
+        self.assertEqual(response.status_code, 503, response.data)
+        route.refresh_from_db()
+        self.assertTrue(route.routable)
+        app = App.objects.get(id=app_id)
+        self.assertTrue(app.appsettings_set.latest().routable)
+
+        response = self.client.post(f'/v2/apps/{app_id}/settings', {'routable': False})
+
+        self.assertEqual(response.status_code, 201, response.data)
+        route.refresh_from_db()
+        self.assertFalse(route.routable)
+        self.assertEqual(
+            route.scheduler.httproute.get(app_id, app_id, ignore_exception=True).status_code,
+            404)
+
     def test_gateway_tls_changes_default_ports(self):
         app_id = self.create_app_with_domain_and_deploy()
         response = self.client.get('/v2/apps/{}/gateways/'.format(app_id))
@@ -352,6 +617,12 @@ class RouteTest(BaseGatewayTest):
         )
         self.assertEqual(response.status_code, 201, response.data)
         return ptype, port, route_name
+
+    def test_route_upsert_refreshes_k8s_once(self):
+        app_id = self.create_app()
+        with mock.patch.object(Route, 'refresh_to_k8s', autospec=True) as refresh:
+            self.create_route(app_id)
+        self.assertEqual(refresh.call_count, 1)
 
     def test_create_route(self):
         app_id = self.create_app()
@@ -467,6 +738,23 @@ class RouteTest(BaseGatewayTest):
         self.assertEqual(len(response.data["results"][0]["parent_refs"]), 2)
         return ptype, app_id, gateway_name_1, gateway_name_2, port, route_name
 
+    def test_gateway_delete_refreshes_route_parent_refs(self):
+        _, app_id, gateway_name_1, gateway_name_2, port, route_name = (
+            self.test_route_upsert_parent_refs())
+
+        response = self.client.delete(
+            f'/v2/apps/{app_id}/gateways/{gateway_name_1}/')
+        self.assertEqual(response.status_code, 204, response.data)
+
+        route = Route.objects.get(app__id=app_id, name=route_name)
+        response = route.scheduler.httproute.get(app_id, route_name)
+        self.assertEqual(response.json()['spec']['parentRefs'], [{
+            'group': 'gateway.networking.k8s.io',
+            'kind': 'Gateway',
+            'name': gateway_name_2,
+            'sectionName': f'http-{port}',
+        }])
+
     def test_route_upsert_accepts_valid_parent_refs(self):
         app_id = self.create_app()
         _, port, route_name = self.create_route(app_id, "myroute1", "test")
@@ -571,7 +859,8 @@ class RouteTest(BaseGatewayTest):
         )
         self.assertEqual(response.status_code, 400)
         self.assertEqual(
-            response.data['non_field_errors'][0], 'this listener has already been referenced')
+            response.data['error']['details']['non_field_errors'][0],
+            'this listener has already been referenced')
 
     def test_route_upsert_remove_parent_refs(self):
         ptype, app_id, _, gateway_name_2, port, route_name = self.test_route_upsert_parent_refs()

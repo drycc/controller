@@ -1,17 +1,20 @@
 import logging
 
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Q
 from django.contrib.auth import get_user_model
 from django.db.models import F, Func, Value, JSONField
-from api.tasks import run_pipeline, send_app_log
+from api.tasks import run_pipeline
 from api.exceptions import DryccException, AlreadyExists
 from scheduler import KubeHTTPException
+from scheduler.datautils import dict_diff
 from scheduler.resources.pod import DEFAULT_CONTAINER_PORT
 
-from ..utils import DeployLock, dict_diff
+from ..locks import DeployLock
+from ..utils import log_app_message
 
 from .base import UuidAuditedModel, PTYPE_WEB
 from .appsettings import AppSettings
@@ -131,8 +134,7 @@ class Release(UuidAuditedModel):
         as "belonging" to the application instead of the controller and will be handled
         accordingly.
         """
-        send_app_log.delay(self.app.id, message, level)
-        logger.log(level, "[{}]: {}".format(self.app.id, message))
+        log_app_message(logger, self.app.id, message, level)
 
     def new(self, user, config, build, summary=None):
         """
@@ -178,33 +180,78 @@ class Release(UuidAuditedModel):
                 changed_ptypes = changed_ptypes.union(value.keys())
         return list(changed_ptypes)
 
-    def deploy(self, ptypes=None, force_deploy=False):
+    def deploy_selected(self, ptypes=None, force_deploy=False):
+        ptypes = set(ptypes or [])
+        if not ptypes:
+            ptypes = self.ptypes
+        else:
+            invalid_ptypes = ptypes.difference(
+                self.ptypes + [d["name"] for d in self.app.list_deployments()])
+            if invalid_ptypes:
+                raise DryccException(f"process type {','.join(invalid_ptypes)} is not exists")
+        with self.pipeline_lock(ptypes, force_deploy) as pipeline_lock:
+            return self.deploy(ptypes, force_deploy, pipeline_lock)
+
+    def _prepare_deploy(self, ptypes, force_deploy):
         if not self.build:
             raise DryccException("there are no builds available for deploy")
-        ptypes = set(ptypes).intersection(self.ptypes) if ptypes else self.ptypes
-        if not ptypes:
+        selected_ptypes = set(ptypes).intersection(self.ptypes) if ptypes else set(self.ptypes)
+        if not selected_ptypes:
             raise DryccException(
                 f'skip deploy, ptypes are not within the optional range: {self.ptypes}')
-        # change deployed_ptypes lock
-        msg = 'there is an executing pipeline, please wait or force deploy'
-        lock = self.app.lock()
-        try:
-            if lock.acquire() or force_deploy:
-                deployed_ptypes = list(set(self.deployed_ptypes).union(ptypes))
-                if deployed_ptypes:
-                    type(self).objects.filter(pk=self.pk).update(deployed_ptypes=deployed_ptypes)
-            else:
-                raise DryccException(msg)
-        finally:
-            lock.release()
-        # diff ptypes
+        pipeline_ptypes = selected_ptypes
         if not force_deploy and self.app.appsettings_set.latest().autodeploy:
-            ptypes = self.diff_ptypes(ptypes)
-        # deploy lock
+            pipeline_ptypes = self.diff_ptypes(selected_ptypes)
+        return list(selected_ptypes), list(pipeline_ptypes)
+
+    def _acquire_pipeline_lock(self, ptypes, force_deploy):
         lock = DeployLock(self.app.pk)
-        if not lock.acquire(ptypes, force=force_deploy):
+        if not lock.acquire(ptypes, force=force_deploy, ttl=run_pipeline.time_limit):
+            msg = 'there is an executing pipeline, please wait or force deploy'
             raise DryccException(f"{msg}: {lock.locked(ptypes)}")
-        run_pipeline.delay(self, ptypes, force_deploy)
+        return lock
+
+    @contextmanager
+    def pipeline_lock(self, ptypes, force_deploy):
+        _, pipeline_ptypes = self._prepare_deploy(ptypes, force_deploy)
+        lock = self._acquire_pipeline_lock(pipeline_ptypes, force_deploy)
+        try:
+            yield lock
+        except Exception:
+            lock.release(pipeline_ptypes)
+            raise
+
+    def _schedule_pipeline(self, lock, ptypes, force_deploy):
+        def schedule_pipeline():
+            try:
+                run_pipeline.delay(
+                    str(self.pk), ptypes, force_deploy, lock.owner, str(self.app.pk))
+            except Exception:
+                lock.release(ptypes)
+                raise
+
+        transaction.on_commit(schedule_pipeline)
+
+    def deploy(self, ptypes=None, force_deploy=False, pipeline_lock=None):
+        if pipeline_lock is None:
+            with self.pipeline_lock(ptypes, force_deploy) as pipeline_lock:
+                return self.deploy(ptypes, force_deploy, pipeline_lock)
+
+        selected_ptypes, pipeline_ptypes = self._prepare_deploy(ptypes, force_deploy)
+        with transaction.atomic():
+            msg = 'there is an executing pipeline, please wait or force deploy'
+            lock = self.app.lock()
+            try:
+                if lock.acquire() or force_deploy:
+                    deployed_ptypes = list(set(self.deployed_ptypes).union(selected_ptypes))
+                    if deployed_ptypes:
+                        type(self).objects.filter(pk=self.pk).update(
+                            deployed_ptypes=deployed_ptypes)
+                else:
+                    raise DryccException(msg)
+            finally:
+                lock.release()
+            self._schedule_pipeline(pipeline_lock, pipeline_ptypes, force_deploy)
 
     @classmethod
     def latest(cls, app, state=None, exclude_pk=None):
@@ -245,14 +292,23 @@ class Release(UuidAuditedModel):
             if prev.failed:
                 raise DryccException('Cannot roll back to failed release.')
             latest_version = self.app.release_set.latest().version
-            new_release = self.new(
-                user,
-                build=prev.build,
-                config=prev.config,
-                summary="{} rolled back to v{}".format(user, version),
-            )
-            if self.build is not None:
-                new_release.deploy(ptypes, force_deploy=True)
+            new_release = Release(
+                app=self.app, build=prev.build, config=prev.config,
+                version=latest_version + 1)
+            lock_context = (
+                new_release.pipeline_lock(ptypes, True)
+                if self.build is not None else nullcontext())
+            with lock_context as pipeline_lock:
+                with transaction.atomic():
+                    new_release = self.new(
+                        user,
+                        build=prev.build,
+                        config=prev.config,
+                        summary="{} rolled back to v{}".format(user, version),
+                    )
+                    if pipeline_lock is not None:
+                        new_release.deploy(
+                            ptypes, force_deploy=True, pipeline_lock=pipeline_lock)
             return new_release
         except Exception as e:
             # check if the exception is during create or publish

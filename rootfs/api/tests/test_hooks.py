@@ -6,6 +6,7 @@ Run the tests with "./manage.py test api"
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 
+from api.models.app import App
 from api.tests import adapter, DryccTransactionTestCase
 import requests_mock
 
@@ -236,6 +237,23 @@ class HookTest(DryccTransactionTestCase):
         self.assertIn('release', response.data)
         self.assertIn('version', response.data['release'])
 
+    def test_build_hook_rejects_loopback_image(self, mock_requests):
+        """Loopback images create neither a Build nor a Release via the hook."""
+        app_id = self.create_app()
+        app = App.objects.get(id=app_id)
+        release_count = app.release_set.count()
+        body = {'receive_user': 'autotest',
+                'receive_repo': app_id,
+                'image': '127.0.0.1:5000/autotest/example',
+                'stack': 'container'}
+
+        self.client.credentials(HTTP_AUTHORIZATION='Bearer autotest')
+        response = self.client.post('/v2/hooks/build', body)
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(app.build_set.exists())
+        self.assertEqual(app.release_set.count(), release_count)
+
     def test_build_hook_slug_url(self, mock_requests):
         """Test creating a slug_url build via an API Hook"""
         app_id = self.create_app()
@@ -363,6 +381,23 @@ class HookTest(DryccTransactionTestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertIn('values', response.data)
         self.assertEqual(values, response.data['values'])
+
+    def test_hooks_reject_invalid_receive_fields(self, mock_requests):
+        app_id = self.create_app()
+        self.client.credentials(HTTP_AUTHORIZATION='Bearer autotest')
+        invalid_bodies = [
+            ({}, 'receive_repo'),
+            ({'receive_repo': app_id}, 'receive_user'),
+            ({'receive_repo': [app_id], 'receive_user': 'autotest'}, 'receive_repo'),
+        ]
+
+        for url in ('/v2/hooks/build', '/v2/hooks/config'):
+            for body, field in invalid_bodies:
+                with self.subTest(url=url, field=field):
+                    response = self.client.post(url, body, format='json')
+                    self.assertEqual(response.status_code, 400, response.data)
+                    self.assertEqual(response.data['error']['code'], 'VALIDATION_ERROR')
+                    self.assertIn(field, response.data['error']['details'])
 
     def test_admin_can_hook(self, mock_requests):
         """Administrator should be able to create build hooks on non-admin apps.

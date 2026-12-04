@@ -3,12 +3,9 @@ Metrics and proxy views.
 """
 import asyncio
 import json
-import random
 import re
 import ssl
-import time
 import warnings
-from collections import namedtuple
 from urllib.parse import urljoin
 
 import aiohttp
@@ -24,7 +21,8 @@ from django.views.generic import View
 from django.http.response import JsonResponse, StreamingHttpResponse
 from channels.db import database_sync_to_async
 
-from api import models, monitor
+from api import models, monitor, serializers
+from api.exceptions import error_response
 from api.views.app import AppFilterViewSet
 from api.viewsets import BaseServiceView
 from api import __version__
@@ -52,9 +50,6 @@ class MetricsProxyView(View):
     match_data = staticmethod(
         re.compile(r'^([a-zA-Z_][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+(\S+)').match)
 
-    vm_tenant_cls = namedtuple('VMTenant', ['account_id', 'project_id'])
-    default_cache_value = (None, -1)
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if settings.K8S_API_VERIFY_TLS:
@@ -63,36 +58,6 @@ class MetricsProxyView(View):
         else:
             ssl_context = ssl.create_default_context()
         self.connector = aiohttp.TCPConnector(ssl_context=ssl_context)
-
-    async def sample(self, name, labels_str, value):
-        if not labels_str or name not in settings.DRYCC_METRICS_CONFIG:
-            return None
-        fields = set(settings.DRYCC_METRICS_CONFIG[name])
-        labels = {}
-        for pair in labels_str.strip(" {}").split(','):
-            if '=' not in pair:
-                continue
-            k, v = pair.split('=', 1)
-            if k in fields:
-                labels[k] = v.strip(' "')
-        app_id = labels.get("namespace", labels.get(settings.DRYCC_METRICS_CONFIG[name][0]))
-        if not app_id:
-            return None
-        async with self.cache_lock:
-            tenant, timeout = self.cache.get(app_id, self.default_cache_value)
-            if tenant is None or time.time() > timeout:
-                app = await models.app.App.objects.select_related(
-                    'workspace').filter(id=app_id).afirst()
-                if app:
-                    tenant = self.vm_tenant_cls(app.workspace.uid, app.uid)
-                else:
-                    tenant = None
-                self.cache[app_id] = (
-                    tenant, time.time() + random.randint(600, 1200))
-        if tenant is None:
-            return None
-        labels.update({'vm_account_id': tenant.account_id, 'vm_project_id': tenant.project_id})
-        return "%s{%s} %s\n" % (name, ",".join([f'{k}="{v}"' for k, v in labels.items()]), value)
 
     async def get(self, request):
         params = dict(request.GET)
@@ -117,7 +82,8 @@ class MetricsProxyView(View):
                         if not match:
                             continue
                         name, labels_str, value = match.groups()
-                        sample = await self.sample(name, labels_str, value)
+                        sample = await monitor.build_metric_sample(
+                            name, labels_str, value, self.cache, self.cache_lock)
                         if not sample:
                             continue
                         yield sample
@@ -177,12 +143,30 @@ class QuickwitProxyView(BaseServiceView):
 
     async def msearch(self, request, workspace):
         base_url = settings.QUICKWIT_SEARCHER_URL
-        json_lines = request.body.decode('utf-8').strip().split('\n')
+        try:
+            json_lines = request.body.decode('utf-8').strip().split('\n')
+        except UnicodeDecodeError:
+            error = error_response(
+                'VALIDATION_ERROR', 'Validation failed',
+                {'non_field_errors': ['Request body must be valid UTF-8.']})
+            return JsonResponse(error.data, status=error.status_code)
         for i, json_line in enumerate(json_lines):
             if i % 2 == 0:
-                request_header = json.loads(json_line)
+                try:
+                    request_header = json.loads(json_line)
+                except json.JSONDecodeError:
+                    error = error_response(
+                        'VALIDATION_ERROR', 'Validation failed',
+                        {'non_field_errors': [f'Invalid JSON on line {i + 1}.']})
+                    return JsonResponse(error.data, status=error.status_code)
+                input_serializer = serializers.QuickwitMSearchSerializer(data=request_header)
+                if not input_serializer.is_valid():
+                    error = error_response(
+                        'VALIDATION_ERROR', 'Validation failed', input_serializer.errors)
+                    return JsonResponse(error.data, status=error.status_code)
+                indexes = input_serializer.validated_data['index']
                 request_header['index'] = ",".join(
-                    [await self.get_app_indexes(workspace, i) for i in request_header['index']]
+                    [await self.get_app_indexes(workspace, index) for index in indexes]
                 ).split(",")
                 json_lines[i] = json.dumps(request_header)
         url, params = urljoin(

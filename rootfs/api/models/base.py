@@ -4,13 +4,21 @@ import string
 import random
 from datetime import timedelta
 from functools import partial
-from django.db import models
+from django.db import models, transaction
 from django.utils import timezone
 from django.contrib.auth.models import AbstractUser
 from django.utils.translation import gettext_lazy as _
 
 
-from api.utils import get_httpclient, validate_json, get_scheduler
+from api.utils import get_httpclient, get_scheduler
+from api.validators import validate_json
+from scheduler import KubeHTTPException
+
+
+def handle_k8s_upsert_error(error):
+    if not isinstance(error, KubeHTTPException) or error.response.status_code != 404:
+        raise error
+
 
 token_manager_oauth_schema = {
     "$schema": "http://json-schema.org/schema#",
@@ -122,6 +130,14 @@ class Token(UuidAuditedModel):
 
     def refresh_token(self):
         from api.apps_extra.social_core.backends import DryccOIDC
-        drycc_open_connect = DryccOIDC()
-        self.oauth = drycc_open_connect.refresh_token(self.oauth['refresh_token'])
-        self.save()
+        with transaction.atomic(using='default'):
+            token = Token.objects.using('default').select_for_update().get(pk=self.pk)
+            self.oauth = token.oauth
+            self.updated = token.updated
+            if not token.expires():
+                return
+            drycc_open_connect = DryccOIDC()
+            token.oauth = drycc_open_connect.refresh_token(token.oauth['refresh_token'])
+            token.save(update_fields=['oauth', 'updated'])
+            self.oauth = token.oauth
+            self.updated = token.updated

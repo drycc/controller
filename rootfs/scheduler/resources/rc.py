@@ -8,28 +8,7 @@ from scheduler.resources import Resource
 class ReplicationController(Resource):
     short_name = 'rc'
 
-    def get(self, namespace, name=None, **kwargs):
-        """
-        Fetch a single ReplicationController or a list
-        """
-        url = '/namespaces/{}/replicationcontrollers'
-        args = [namespace]
-        if name is not None:
-            args.append(name)
-            url += '/{}'
-            message = 'get ReplicationController "{}" in Namespace "{}"'
-        else:
-            message = 'get ReplicationControllers in Namespace "{}"'
-
-        url = self.api(url, *args)
-        response = self.http_get(url, params=self.query_params(**kwargs))
-        if self.unhealthy(response.status_code):
-            args.reverse()  # error msg is in reverse order
-            raise KubeHTTPException(response, message, *args)
-
-        return response
-
-    def create(self, namespace, name, **kwargs):
+    def create(self, namespace, name, ignore_exception=False, **kwargs):
         image = kwargs.get('image')
         manifest = {
             'kind': 'ReplicationController',
@@ -54,15 +33,15 @@ class ReplicationController(Resource):
 
         manifest['spec']['template'] = self.pod.manifest(namespace, name, image, **pod_kwargs)
 
-        url = self.api("/namespaces/{}/replicationcontrollers", namespace)
+        url = self._resource_url(namespace, 'replicationcontrollers')
         resp = self.http_post(url, json=manifest)
         if self.unhealthy(resp.status_code):
             self.log(
                 namespace, 'template: {}'.format(json.dumps(manifest, indent=4)), logging.DEBUG)
-            raise KubeHTTPException(
-                resp,
-                'create ReplicationController "{}" in Namespace "{}"', name, namespace
-            )
+            self._raise_for_status(
+                resp, ignore_exception,
+                'create ReplicationController "{}" in Namespace "{}"', name, namespace)
+            return resp
 
         self.wait_until_updated(namespace, name)
 
@@ -74,17 +53,6 @@ class ReplicationController(Resource):
         response = self.http_put(url, json=data)
         if self.unhealthy(response.status_code):
             raise KubeHTTPException(response, 'scale ReplicationController "{}"', name)
-
-        return response
-
-    def delete(self, namespace, name, **kwargs):
-        url = self.api("/namespaces/{}/replicationcontrollers/{}", namespace, name)
-        response = self.http_delete(url)
-        if not kwargs.get('ignore_exception', False) and self.unhealthy(response.status_code):
-            raise KubeHTTPException(
-                response,
-                'delete ReplicationController "{}" in Namespace "{}"', name, namespace
-            )
 
         return response
 

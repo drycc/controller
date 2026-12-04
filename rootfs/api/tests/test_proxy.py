@@ -4,9 +4,15 @@ Tests for QuickwitProxyView and PrometheusProxyView workspace-based queries.
 These tests verify that app lookups use workspace name
 instead of the legacy username-based approach.
 """
+import asyncio
+import json
+
+from asgiref.sync import async_to_sync
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.test.utils import override_settings
 
+from api import monitor
 from api.models.app import App
 from api.models.workspace import Workspace, WorkspaceMember
 from api.tests import DryccTransactionTestCase
@@ -131,6 +137,31 @@ class QuickwitAppIndexesQueryTest(DryccTransactionTestCase):
         self.assertIn('app-qp05', app_ids)
 
 
+class QuickwitMSearchInputTest(DryccTransactionTestCase):
+
+    def test_msearch_rejects_malformed_body(self):
+        self.client.credentials(HTTP_AUTHORIZATION='Bearer autotest')
+        invalid_bodies = (
+            b'',
+            b'\xff',
+            b'not-json\n{}',
+            b'{}\n{}',
+            b'[]\n{}',
+            b'{"index": 1}\n{}',
+        )
+
+        for body in invalid_bodies:
+            with self.subTest(body=body):
+                response = self.client.post(
+                    '/v2/quickwit/drycc/_elastic/_msearch',
+                    data=body,
+                    content_type='application/x-ndjson',
+                )
+                self.assertEqual(response.status_code, 400, response.content)
+                payload = json.loads(response.content)
+                self.assertEqual(payload['error']['code'], 'VALIDATION_ERROR')
+
+
 class PrometheusProxyViewWorkspaceIdTest(DryccTransactionTestCase):
     """
     Test that PrometheusProxyView uses workspace_id as vm_account_id,
@@ -162,3 +193,31 @@ class PrometheusProxyViewWorkspaceIdTest(DryccTransactionTestCase):
         # (this is verified by the authenticate method returning workspace_id)
         workspace_obj = Workspace.objects.filter(id=ws.id).first()
         self.assertEqual(workspace_obj.pk, ws.pk)
+
+    @override_settings(DRYCC_METRICS_CONFIG={
+        'container_cpu_usage': ['namespace', 'pod'],
+    })
+    def test_metric_sample_adds_and_caches_tenant_identity(self):
+        ws = Workspace.objects.create(id='wsprom02', email='wsprom2@example.com')
+        WorkspaceMember.objects.create(workspace=ws, user=self.user1, role='admin')
+        app = _create_app_directly('app-prom02', ws)
+        tenant_cache = {}
+        cache_lock = asyncio.Lock()
+        args = (
+            'container_cpu_usage',
+            'namespace="app-prom02",pod="pod-1",ignored="value"',
+            '1.5',
+        )
+
+        sample = async_to_sync(monitor.build_metric_sample)(
+            *args, cache=tenant_cache, cache_lock=cache_lock)
+        App.objects.filter(pk=app.pk).delete()
+        cached_sample = async_to_sync(monitor.build_metric_sample)(
+            *args, cache=tenant_cache, cache_lock=cache_lock)
+
+        expected = (
+            f'container_cpu_usage{{namespace="app-prom02",pod="pod-1",'
+            f'vm_account_id="{ws.uid}",vm_project_id="{app.uid}"}} 1.5\n'
+        )
+        self.assertEqual(sample, expected)
+        self.assertEqual(cached_sample, expected)

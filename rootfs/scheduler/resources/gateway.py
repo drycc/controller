@@ -1,5 +1,4 @@
 from scheduler.resources import Resource
-from scheduler.exceptions import KubeHTTPException
 
 
 class Gateway(Resource):
@@ -26,53 +25,29 @@ class Gateway(Resource):
             data["metadata"]["resourceVersion"] = kwargs.get("version")
         return data
 
-    def get(self, namespace, name=None, ignore_exception=False, **kwargs):
-        """
-        Fetch a single Gateway or a list of Gateways
-        """
-        if name is not None:
-            url = self.api("/namespaces/{}/gateways/{}", namespace, name)
-            message = 'get Gateway ' + name
-        else:
-            url = self.api("/namespaces/{}/gateways", namespace)
-            message = 'get Gateways'
-
-        response = self.http_get(url, params=self.query_params(**kwargs))
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, message)
-
-        return response
-
     def create(self, namespace, name, ignore_exception=False, **kwargs):
-        url = self.api("/namespaces/{}/gateways", namespace)
-        data = self.manifest(namespace, name,  **kwargs)
+        url = self._resource_url(namespace, 'gateways')
+        data = self.manifest(namespace, name, **kwargs)
         response = self.http_post(url, json=data)
-
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, "create gateway {}".format(namespace))
-
+        self._raise_for_status(
+            response, ignore_exception, 'create Gateway "{}" in Namespace "{}"',
+            name, namespace)
         return response
 
     def patch(self, namespace, name, ignore_exception=False, **kwargs):
-        url = self.api("/namespaces/{}/gateways/{}", namespace, name)
+        url = self._resource_url(namespace, 'gateways', name)
         data = self.manifest(namespace, name, **kwargs)
         response = self.http_patch(
-            url,
-            json=data,
-            headers={"Content-Type": "application/merge-patch+json"}
-        )
+            url, json=data, headers={"Content-Type": "application/merge-patch+json"})
         if response.status_code == 409:
             return response
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, "patch gateway {}".format(namespace))
+        self._raise_for_status(
+            response, ignore_exception, 'patch Gateway "{}" in Namespace "{}"',
+            name, namespace)
         return response
 
-    def delete(self, namespace, name, ignore_exception=True):
-        url = self.api("/namespaces/{}/gateways/{}", namespace, name)
-        response = self.http_delete(url)
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, 'delete gateway "{}"', namespace)
-        return response
+    def delete(self, namespace, name, ignore_exception=True, **kwargs):
+        return super().delete(namespace, name, ignore_exception, **kwargs)
 
 
 class ListenerSet(Resource):
@@ -99,47 +74,29 @@ class ListenerSet(Resource):
             data["metadata"]["resourceVersion"] = kwargs.get("version")
         return data
 
-    def get(self, namespace, name=None, ignore_exception=False, **kwargs):
-        if name is not None:
-            url = self.api("/namespaces/{}/listenersets/{}", namespace, name)
-            message = 'get ListenerSet ' + name
-        else:
-            url = self.api("/namespaces/{}/listenersets", namespace)
-            message = 'get ListenerSets'
-
-        response = self.http_get(url, params=self.query_params(**kwargs))
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, message)
-        return response
-
     def create(self, namespace, name, ignore_exception=False, **kwargs):
-        url = self.api("/namespaces/{}/listenersets", namespace)
+        url = self._resource_url(namespace, 'listenersets')
         data = self.manifest(namespace, name, **kwargs)
         response = self.http_post(url, json=data)
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, "create listenerset {}".format(namespace))
+        self._raise_for_status(
+            response, ignore_exception, 'create ListenerSet "{}" in Namespace "{}"',
+            name, namespace)
         return response
 
     def patch(self, namespace, name, ignore_exception=False, **kwargs):
-        url = self.api("/namespaces/{}/listenersets/{}", namespace, name)
+        url = self._resource_url(namespace, 'listenersets', name)
         data = self.manifest(namespace, name, **kwargs)
         response = self.http_patch(
-            url,
-            json=data,
-            headers={"Content-Type": "application/merge-patch+json"}
-        )
+            url, json=data, headers={"Content-Type": "application/merge-patch+json"})
         if response.status_code == 409:
             return response
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, "patch listenerset {}".format(namespace))
+        self._raise_for_status(
+            response, ignore_exception, 'patch ListenerSet "{}" in Namespace "{}"',
+            name, namespace)
         return response
 
-    def delete(self, namespace, name, ignore_exception=True):
-        url = self.api("/namespaces/{}/listenersets/{}", namespace, name)
-        response = self.http_delete(url)
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, 'delete listenerset "{}"', namespace)
-        return response
+    def delete(self, namespace, name, ignore_exception=True, **kwargs):
+        return super().delete(namespace, name, ignore_exception, **kwargs)
 
 
 class Route(Resource):
@@ -163,51 +120,26 @@ class Route(Resource):
             data["metadata"]["resourceVersion"] = kwargs.get("version")
         return data
 
-    def get(self, namespace, name=None, ignore_exception=False, **kwargs):
-        """
-        Fetch a single Route or a list of Routes
-        """
-        if name is not None:
-            url = self.api("/namespaces/{}/{}s/{}", namespace, self.kind.lower(), name)
-            message = 'get %s %s' % (self.kind, name)
-        else:
-            url = self.api("/namespaces/{}/{}s", namespace, self.kind.lower())
-            message = 'get %s' % self.kind
-
-        response = self.http_get(url, params=self.query_params(**kwargs))
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, message)
-
-        return response
-
     def create(self, namespace, name, ignore_exception=False, **kwargs):
-        url = self.api("/namespaces/{}/{}s", namespace, self.kind.lower())
-        data = self.manifest(namespace, name,  **kwargs)
+        resource_name = self.__class__.__name__.lower() + 's'
+        url = self._resource_url(namespace, resource_name)
+        data = self.manifest(namespace, name, **kwargs)
         response = self.http_post(url, json=data)
-
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, "create {} {}".format(self.kind.lower(), namespace))
-
+        self._raise_for_status(
+            response, ignore_exception,
+            'create {} "{{}}" in Namespace "{{}}"'.format(self.kind), name, namespace)
         return response
 
     def patch(self, namespace, name, ignore_exception=False, **kwargs):
-        url = self.api("/namespaces/{}/{}s/{}", namespace, self.kind.lower(), name)
+        resource_name = self.__class__.__name__.lower() + 's'
+        url = self._resource_url(namespace, resource_name, name)
         data = self.manifest(namespace, name, **kwargs)
-        response = self.http_patch(
-            url,
-            json=data,
-            headers={"Content-Type": "application/merge-patch+json"}
-        )
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, "patch {} {}".format(self.kind.lower(), namespace))
-        return response
+        return self._merge_patch(
+            url, data, ignore_exception,
+            'patch {} "{{}}" in Namespace "{{}}"'.format(self.kind), name, namespace)
 
-    def delete(self, namespace, name, ignore_exception=True):
-        url = self.api("/namespaces/{}/{}s/{}", namespace, self.kind.lower(), name)
-        response = self.http_delete(url)
-        if not ignore_exception and self.unhealthy(response.status_code):
-            raise KubeHTTPException(response, 'delete {} "{}"', self.kind.lower(), namespace)
-        return response
+    def delete(self, namespace, name, ignore_exception=True, **kwargs):
+        return super().delete(namespace, name, ignore_exception, **kwargs)
 
 
 class TCPRoute(Route):

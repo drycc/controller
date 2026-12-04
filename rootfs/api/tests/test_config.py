@@ -18,6 +18,9 @@ from api.models.config import Config
 from api.serializers import CONFIG_LIMITS_MISMATCH_MSG
 from api.models.build import Build
 from api.models.release import Release
+from api.models.usage import UsageOutbox
+from api.exceptions import ServiceUnavailable
+from api.locks import DeployLock
 
 from api.tests import adapter, DryccTransactionTestCase
 import requests_mock
@@ -138,6 +141,54 @@ class ConfigTest(DryccTransactionTestCase):
         self.assertEqual(response.status_code, 405, response.data)
         return config5
 
+    def test_deploy_lock_conflict_rolls_back_config_release_and_usage(self, mock_requests):
+        build = Build.objects.create(
+            app=self.app,
+            image='autotest/example',
+            stack='heroku-18',
+            sha='a' * 40,
+            procfile={'web': 'node server.js'},
+        )
+        Release.objects.create(
+            version=self.app.release_set.latest().version + 1,
+            app=self.app,
+            config=self.app.config_set.latest(),
+            build=build,
+        )
+        App.objects.filter(pk=self.app.pk).update(structure={'web': 1})
+        self.app.refresh_from_db()
+        lock = DeployLock(self.app.pk)
+        self.assertTrue(lock.acquire(['web'], ttl=60))
+        counts = (
+            Config.objects.filter(app=self.app).count(),
+            Release.objects.filter(app=self.app).count(),
+            UsageOutbox.objects.count(),
+        )
+
+        with (
+            self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'),
+            mock.patch('api.clients.PassportAPI.headers',
+                       new_callable=mock.PropertyMock, return_value={}),
+            mock.patch('api.models.release.run_pipeline.delay') as pipeline_delay,
+            mock.patch('api.clients.ManagerAPI.get_workspace_status',
+                       return_value=(True, None)),
+            mock.patch('api.clients.ManagerAPI.get_user_status', return_value=(True, None)),
+        ):
+            response = self.client.post(
+                f'/v2/apps/{self.app.id}/config',
+                {'values': [{'name': 'LOCKED', 'value': 'true', 'group': 'global'}]},
+            )
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(counts, (
+            Config.objects.filter(app=self.app).count(),
+            Release.objects.filter(app=self.app).count(),
+            UsageOutbox.objects.count(),
+        ))
+        self.assertEqual(lock.locked(['web']), ['web'])
+        pipeline_delay.assert_not_called()
+        lock.release(['web'])
+
     def test_config_group_merge_false(self, mock_requests):
         """
         Test that config can be created with merge='false' parameter
@@ -240,6 +291,21 @@ class ConfigTest(DryccTransactionTestCase):
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(len(response.data['values']), 1)
+
+    def test_replace_values_preserves_unreplaced_ptypes(self, mock_requests):
+        url = f"/v2/apps/{self.app.id}/config"
+        old_task_value = {"name": "TASK", "value": "old", "ptype": "task"}
+        response = self.client.post(url, {'values': [
+            {"name": "DEBUG", "value": "true", "group": "global"},
+            old_task_value,
+        ]})
+        self.assertEqual(response.status_code, 201, response.data)
+        new_global_value = {"name": "DEBUG", "value": "false", "group": "global"}
+
+        config = Config.replace_values(self.app, [new_global_value], self.user)
+
+        self.assertEqual(config.values, [old_task_value, new_global_value])
+        self.assertEqual(self.app.release_set.latest().config, config)
 
     def test_registry_set(self, mock_requests):
         app_id = self.create_app()
@@ -352,6 +418,18 @@ class ConfigTest(DryccTransactionTestCase):
         response = self.client.get(url)
         self.assertEqual(response.data['values_refs'], {"task": ["mytask2"]}, response.data)
 
+    def test_remove_values_refs_preserves_other_groups(self, mock_requests):
+        url = f"/v2/apps/{self.app.id}/config"
+        response = self.client.post(
+            url, {'values_refs': {"task": ["mytask1", "mytask2"], "web": ["public"]}})
+        self.assertEqual(response.status_code, 201, response.data)
+
+        config = Config.remove_values_refs(
+            self.app, {"task": ["mytask1"], "web": ["public"]}, self.user)
+
+        self.assertEqual(config.values_refs, {"task": ["mytask2"]})
+        self.assertEqual(self.app.release_set.latest().config, config)
+
     def test_response_data(self, mock_requests):
         """Test that the serialized response contains only relevant data."""
         app_id = self.create_app()
@@ -412,7 +490,7 @@ class ConfigTest(DryccTransactionTestCase):
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 400, response.data)
         self.assertEqual(
-            str(response.data["limits"][0]),
+            str(response.data["error"]["details"]["limits"][0]),
             CONFIG_LIMITS_MISMATCH_MSG.format("not-exist")
         )
 
@@ -484,6 +562,95 @@ class ConfigTest(DryccTransactionTestCase):
             response = self.client.post(url, body)
             self.assertEqual(response.status_code, 201)
             self.assertEqual(values, response.data['values'])
+
+    def test_config_publish_service_unavailable(self, mock_requests):
+        App.objects.filter(pk=self.app.pk).update(structure={'web': 1})
+        config_count = self.app.config_set.count()
+        with self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'), \
+                mock.patch('api.clients.ManagerAPI.get_workspace_status',
+                           return_value=(True, None)), \
+                mock.patch('api.clients.ManagerAPI.get_user_status',
+                           return_value=(True, None)), \
+                mock.patch('api.clients.PassportAPI.headers',
+                           new_callable=mock.PropertyMock, return_value={}), \
+                mock.patch('api.models.release.Release.new',
+                           side_effect=ServiceUnavailable('publish unavailable')):
+            response = self.client.post(
+                f'/v2/apps/{self.app.id}/config',
+                {'values': [{'name': 'NEW_URL', 'value': 'http://localhost:8080/',
+                             'group': 'global'}]})
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertEqual(self.app.config_set.count(), config_count)
+        self.assertEqual(UsageOutbox.objects.count(), 0)
+
+    def test_config_replacement_publish_service_unavailable(self, mock_requests):
+        App.objects.filter(pk=self.app.pk).update(structure={'web': 1})
+        config_count = self.app.config_set.count()
+        with self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'), \
+                mock.patch('api.clients.ManagerAPI.get_workspace_status',
+                           return_value=(True, None)), \
+                mock.patch('api.clients.ManagerAPI.get_user_status',
+                           return_value=(True, None)), \
+                mock.patch('api.clients.PassportAPI.headers',
+                           new_callable=mock.PropertyMock, return_value={}), \
+                mock.patch('api.models.release.Release.new',
+                           side_effect=ServiceUnavailable('publish unavailable')):
+            response = self.client.post(
+                f'/v2/apps/{self.app.id}/config?merge=false',
+                {'values': [{'name': 'NEW_URL', 'value': 'http://localhost:8080/',
+                             'group': 'global'}]})
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertEqual(self.app.config_set.count(), config_count)
+        self.assertEqual(UsageOutbox.objects.count(), 0)
+
+    def test_values_refs_delete_publish_service_unavailable(self, mock_requests):
+        App.objects.filter(pk=self.app.pk).update(structure={'web': 1})
+        response = self.client.post(
+            f'/v2/apps/{self.app.id}/config',
+            {'values_refs': {'task': ['mytask1', 'mytask2']}})
+        self.assertEqual(response.status_code, 201, response.data)
+        config_count = self.app.config_set.count()
+        outbox_count = UsageOutbox.objects.count()
+
+        with self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'), \
+                mock.patch('api.clients.ManagerAPI.get_workspace_status',
+                           return_value=(True, None)), \
+                mock.patch('api.clients.ManagerAPI.get_user_status',
+                           return_value=(True, None)), \
+                mock.patch('api.clients.PassportAPI.headers',
+                           new_callable=mock.PropertyMock, return_value={}), \
+                mock.patch('api.models.release.Release.new',
+                           side_effect=ServiceUnavailable('publish unavailable')):
+            response = self.client.delete(
+                f'/v2/apps/{self.app.id}/config',
+                {'values_refs': {'task': ['mytask1']}})
+
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertEqual(self.app.config_set.count(), config_count)
+        self.assertEqual(UsageOutbox.objects.count(), outbox_count)
+        self.assertCountEqual(
+            self.app.config_set.latest().values_refs['task'], ['mytask1', 'mytask2'])
+
+    def test_config_publish_enrolls_usage_after_success(self, mock_requests):
+        App.objects.filter(pk=self.app.pk).update(structure={'web': 1})
+        with self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'), \
+                mock.patch('api.clients.ManagerAPI.get_workspace_status',
+                           return_value=(True, None)), \
+                mock.patch('api.clients.ManagerAPI.get_user_status',
+                           return_value=(True, None)), \
+                mock.patch('api.clients.PassportAPI.headers',
+                           new_callable=mock.PropertyMock, return_value={}), \
+                mock.patch('api.tasks.send_usage.delay') as send_delay:
+            response = self.client.post(
+                f'/v2/apps/{self.app.id}/config',
+                {'values': [{'name': 'NEW_URL', 'value': 'http://localhost:8080/',
+                             'group': 'global'}]})
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(UsageOutbox.objects.count(), 1)
+        self.assertEqual(
+            UsageOutbox.objects.get().payload['name'], self.app.config_set.latest().limits['web'])
+        send_delay.assert_called_once_with()
 
     def test_config_deploy_failure(self, mock_requests):
         """
@@ -699,7 +866,9 @@ class ConfigTest(DryccTransactionTestCase):
         }
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 422)
-        self.assertEqual(str(response.data["detail"]), "no-exists does not exist under limits")
+        self.assertEqual(
+            str(response.data["error"]["message"]),
+            "no-exists does not exist under limits")
         # scale up
         body = {'web': 3}
         response = self.client.post(f"/v2/apps/{app_id}/ptypes/scale", body)
@@ -713,7 +882,8 @@ class ConfigTest(DryccTransactionTestCase):
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 422)
         self.assertEqual(
-            str(response.data["detail"]), "the web has already been used and cannot be deleted")
+            str(response.data["error"]["message"]),
+            "the web has already been used and cannot be deleted")
 
     def call_command(self, *args, **kwargs):
         out = StringIO()

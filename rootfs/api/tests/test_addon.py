@@ -7,13 +7,16 @@ Run the tests with "./manage.py test api"
 import copy
 from unittest import mock
 
+import requests
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 
 from api import models
+from api.exceptions import custom_exception_handler
 from api.models.addon import AddonInstance
 from api.tests import DryccTransactionTestCase
-from scheduler import KubeHTTPException
+from scheduler import KubeException, KubeHTTPException
 
 User = get_user_model()
 
@@ -133,6 +136,14 @@ def _notfound_mock():
     r.status_code = 404
     r.json.return_value = {'message': 'not found'}
     return r
+
+
+def _kube_http_error(status_code):
+    response = mock.Mock()
+    response.status_code = status_code
+    response.reason = 'Kubernetes error'
+    response.json.return_value = {'message': 'kubernetes failure'}
+    return KubeHTTPException(response, 'get AddonClass')
 
 
 def _mock_connection_scheduler(data=None, secret_name='valkey-abc123-connection'):
@@ -325,9 +336,106 @@ class AddonClassTest(DryccTransactionTestCase):
         mock_gs.return_value = s
         response = self.client.get('/v2/addon-classes/missing')
         self.assertEqual(response.status_code, 404, response.data)
+        self.assertEqual(response.data['error']['code'], 'NOT_FOUND')
+        self.assertNotIn('detail', response.data)
+
+    @mock.patch('api.views.addon.get_scheduler')
+    def test_retrieve_addonclass_conflict(self, mock_gs):
+        scheduler = _mock_scheduler()
+        scheduler.addonclasses.get = mock.Mock(side_effect=_kube_http_error(409))
+        mock_gs.return_value = scheduler
+
+        response = self.client.get('/v2/addon-classes/valkey')
+
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertIn('409', response.data['error']['message'])
+        self.assertNotIn('detail', response.data)
+
+    @mock.patch('api.views.addon.get_scheduler')
+    def test_retrieve_addonclass_connection_failure(self, mock_gs):
+        scheduler = _mock_scheduler()
+        error = KubeException('Kubernetes connection failed')
+        error.__cause__ = requests.exceptions.ConnectionError('connection failed')
+        scheduler.addonclasses.get = mock.Mock(side_effect=error)
+        mock_gs.return_value = scheduler
+
+        response = self.client.get('/v2/addon-classes/valkey')
+
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertEqual(
+            response.data['error']['message'], 'Kubernetes connection failed')
+
+    @mock.patch('api.views.addon.get_scheduler')
+    def test_retrieve_addonclass_non_connection_error_is_internal(self, mock_gs):
+        scheduler = _mock_scheduler()
+        scheduler.addonclasses.get = mock.Mock(
+            side_effect=KubeException('min replicas needs to be 1 or higher'))
+        mock_gs.return_value = scheduler
+
+        response = self.client.get('/v2/addon-classes/valkey')
+
+        self.assertEqual(response.status_code, 500, response.data)
+        self.assertEqual(response.data['error']['code'], 'INTERNAL_ERROR')
+
+    def test_django_permission_denied_uses_error_envelope(self):
+        response = custom_exception_handler(DjangoPermissionDenied('Access denied'), {})
+
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertEqual(response.data, {
+            'error': {
+                'code': 'PERMISSION_DENIED',
+                'message': 'Access denied',
+            }
+        })
+
+    @mock.patch('api.views.addon.get_scheduler')
+    def test_retrieve_addonclass_upstream_unavailable(self, mock_gs):
+        scheduler = _mock_scheduler()
+        mock_gs.return_value = scheduler
+
+        for upstream_status in (500, 502, 503, 504):
+            with self.subTest(upstream_status=upstream_status):
+                scheduler.addonclasses.get = mock.Mock(
+                    side_effect=_kube_http_error(upstream_status))
+                response = self.client.get('/v2/addon-classes/valkey')
+
+                self.assertEqual(response.status_code, 503, response.data)
+                self.assertIn(
+                    str(upstream_status), response.data['error']['message'])
+
+    @mock.patch('api.views.addon.get_scheduler')
+    def test_retrieve_addonclass_client_error_is_not_not_found(self, mock_gs):
+        scheduler = _mock_scheduler()
+        scheduler.addonclasses.get = mock.Mock(side_effect=_kube_http_error(400))
+        mock_gs.return_value = scheduler
+
+        response = self.client.get('/v2/addon-classes/valkey')
+
+        self.assertEqual(response.status_code, 500, response.data)
+        self.assertEqual(response.data['error']['code'], 'INTERNAL_ERROR')
+
+    @mock.patch('api.views.addon.get_scheduler')
+    def test_list_addonclasses_failure_is_not_empty(self, mock_gs):
+        scheduler = _mock_scheduler()
+        failed = mock.Mock()
+        failed.status_code = 500
+        failed.json.return_value = {'message': 'kubernetes failure'}
+
+        def get_addonclasses(name=None, ignore_exception=True):
+            if ignore_exception:
+                return failed
+            raise _kube_http_error(500)
+
+        scheduler.addonclasses.get = mock.Mock(side_effect=get_addonclasses)
+        mock_gs.return_value = scheduler
+
+        response = self.client.get('/v2/addon-classes')
+
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertIn('500', response.data['error']['message'])
 
     def test_jsonpath_get_set_del(self):
-        from api.utils import jsonpath
+        from scheduler.datautils import jsonpath
 
         data = {'a': {'b': {'c': 1}}}
         # get (default action)
@@ -606,7 +714,7 @@ class AddonInstanceTest(DryccTransactionTestCase):
                 '/v2/apps/{}/addons/valkey-abc123/connection'.format(self.app_id))
         self.assertEqual(response.status_code, 400, response.data)
         self.assertEqual(
-            response.data['detail'],
+            response.data['error']['message'],
             "Addon 'valkey-abc123' connection secret is not ready")
 
     def test_retrieve_addon_connection_resource_missing(self):
@@ -620,7 +728,7 @@ class AddonInstanceTest(DryccTransactionTestCase):
                 '/v2/apps/{}/addons/valkey-abc123/connection'.format(self.app_id))
         self.assertEqual(response.status_code, 400, response.data)
         self.assertEqual(
-            response.data['detail'],
+            response.data['error']['message'],
             "Addon 'valkey-abc123' resource not found in namespace '{}'".format(self.app_id))
 
     def test_get_conn_secret_missing(self):

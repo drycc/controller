@@ -21,7 +21,7 @@ class SecretsTest(TestCase):
             'this': 'that',
             'empty': None,
         }
-        secret = self.scheduler.secret.create(self.namespace, name, data)
+        secret = self.scheduler.secret.create(self.namespace, name, data=data)
         data = secret.json()
         self.assertEqual(secret.status_code, 201, data)
         self.assertEqual(data['metadata']['name'], name)
@@ -34,13 +34,13 @@ class SecretsTest(TestCase):
             KubeHTTPException,
             msg='failed to create Secret doesnotexist in Namespace {}: 404 Not Found'.format(self.namespace)  # noqa
         ):
-            self.scheduler.secret.create('doesnotexist', 'doesnotexist', {})
+            self.scheduler.secret.create('doesnotexist', 'doesnotexist', data={})
 
         with self.assertRaises(
             KubeException,
             msg='invlaid is not a supported secret type. Use one of the following: Opaque, kubernetes.io/dockerconfigjson'  # noqa
         ):
-            self.scheduler.secret.create(self.namespace, 'foo', {}, secret_type='invalid')
+            self.scheduler.secret.create(self.namespace, 'foo', data={}, secret_type='invalid')
 
     def test_create(self):
         name = self.create()

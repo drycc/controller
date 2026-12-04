@@ -11,7 +11,7 @@ from django.core.cache import cache
 from asgiref.sync import sync_to_async
 
 from urllib3.response import HTTPResponse
-from kubernetes.client import Configuration, exceptions
+from kubernetes.client import ApiClient, Configuration, exceptions
 from kubernetes.client.api import core_v1_api
 from kubernetes.stream import stream
 from kubernetes.stream.ws_client import STDOUT_CHANNEL, STDERR_CHANNEL, ERROR_CHANNEL
@@ -20,6 +20,7 @@ from channels.exceptions import DenyConnection
 from channels.generic.http import AsyncHttpConsumer
 from channels.generic.websocket import AsyncWebsocketConsumer
 from rest_framework.exceptions import APIException
+from scheduler import get_serviceaccount_credentials
 
 from .models.app import App
 from .models.volume import Volume
@@ -70,15 +71,13 @@ class BaseK8sConsumer(BaseAppConsumer):
 
     @property
     def kubernetes(self):
-        with open('/var/run/secrets/kubernetes.io/serviceaccount/token') as token_file:
-            token = token_file.read()
+        token, ca_cert = get_serviceaccount_credentials()
         config = Configuration(host=settings.SCHEDULER_URL)
         config.api_key = {"authorization": "Bearer " + token}
         config.verify_ssl = settings.K8S_API_VERIFY_TLS
         if config.verify_ssl:
-            config.ssl_ca_cert = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
-        Configuration.set_default(config)
-        return core_v1_api.CoreV1Api()
+            config.ssl_ca_cert = ca_cert
+        return core_v1_api.CoreV1Api(ApiClient(configuration=config))
 
 
 class AppPodLogsConsumer(BaseK8sConsumer):

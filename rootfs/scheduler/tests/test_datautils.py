@@ -1,9 +1,9 @@
 import unittest
-from api import utils
+from scheduler import datautils as utils
 
 
-class TestUtils(unittest.TestCase):
-    """Test utils functions"""
+class TestDataUtils(unittest.TestCase):
+    """Test data structure helpers."""
     def test_dict_merge_not_dict(self):
         """
         second item is not a dict, which dict_merge will just return

@@ -31,6 +31,14 @@ class KubeHTTPClientTest(TestCase):
         self.scheduler._session = mock_sess
         self.scheduler.session.mount(self.url, self.adapter)
 
+    def test_log_uses_app_log_handler(self):
+        app_log_handler = mock.Mock()
+        client = scheduler.KubeHTTPClient(self.url, app_log_handler=app_log_handler)
+
+        client.log('myapp', 'message')
+
+        app_log_handler.assert_called_once_with('myapp', 'message', 20)
+
     def test_version_for_gke(self):
         """
         Ensure that version() sanitizes info from GKE clusters

@@ -1,3 +1,4 @@
+import copy
 import logging
 
 from functools import partial
@@ -6,10 +7,11 @@ from django.db import transaction
 
 from rest_framework.exceptions import NotFound
 from django.contrib.auth import get_user_model
-from api.tasks import send_app_log
-from api.utils import dict_diff
+from api.utils import log_app_message
 from api.exceptions import DryccException, AlreadyExists, UnprocessableEntity
+from scheduler.datautils import dict_diff
 from .base import UuidAuditedModel
+from .gateway import Route
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
@@ -48,8 +50,7 @@ class AppSettings(UuidAuditedModel):
         as "belonging" to the application instead of the controller and will be handled
         accordingly.
         """
-        send_app_log.delay(self.app.id, message, level)
-        logger.log(level, "[{}]: {}".format(self.app.id, message))
+        log_app_message(logger, self.app.id, message, level)
 
     def previous(self):
         """
@@ -92,6 +93,7 @@ class AppSettings(UuidAuditedModel):
             setattr(self, 'autoscale', data)
         elif data != new:
             for proc, scale in new.items():
+                self.app.validate_autoscale(proc, scale)
                 if scale is None:
                     # error if unsetting non-existing key
                     if proc not in data:
@@ -100,10 +102,6 @@ class AppSettings(UuidAuditedModel):
                 else:
                     data[proc] = scale
             setattr(self, 'autoscale', data)
-
-            # only apply new items
-            for proc, scale in new.items():
-                self.app.autoscale(proc, scale)
 
             # if the autoscale information changed, log the dict diff
             changes = []
@@ -119,6 +117,62 @@ class AppSettings(UuidAuditedModel):
             changes = ', '.join(i for i in (added, changed, deleted) if i)
             if changes:
                 self.summary += ["{} {}".format(self.app.workspace.id, changes)]
+            return new
+
+    def _apply_autoscale(self, changes, previous_autoscale):
+        try:
+            for proc, scale in changes.items():
+                self.app.autoscale(proc, scale)
+        except Exception:
+            AppSettings.objects.filter(pk=self.pk).update(autoscale=previous_autoscale)
+            self.autoscale = previous_autoscale
+            raise
+
+    def _refresh_routable(self, previous_routable):
+        routes = {
+            route.pk: {
+                'routable': route.routable,
+                'parent_refs': copy.deepcopy(route.parent_refs),
+            }
+            for route in self.app.route_set.all()
+        }
+        try:
+            self.app.refresh_networking(routes=True, routable=self.routable)
+        except Exception:
+            AppSettings.objects.filter(pk=self.pk).update(routable=previous_routable)
+            for route_pk, values in routes.items():
+                Route.objects.filter(pk=route_pk).update(**values)
+            self.routable = previous_routable
+            raise
+
+    @staticmethod
+    def _apply_after_commit(
+            settings_pk, app_pk, routable_changed, previous_routable,
+            autoscale_changes, previous_autoscale):
+        from .app import App
+
+        settings = AppSettings.objects.filter(pk=settings_pk).first()
+        app = App.objects.filter(pk=app_pk).first()
+        if settings is None or app is None:
+            return
+        settings.app = app
+        operations = []
+        if routable_changed:
+            operations.append(partial(settings._refresh_routable, previous_routable))
+        if autoscale_changes:
+            operations.append(partial(
+                settings._apply_autoscale, autoscale_changes, previous_autoscale))
+        error = None
+        for operation in operations:
+            try:
+                operation()
+            except Exception as exc:
+                if error is None:
+                    error = exc
+                else:
+                    logger.exception('AppSettings post-commit operation failed')
+        if error is not None:
+            raise error
 
     def _update_label(self, previous_settings):
         data = getattr(previous_settings, 'label', {}).copy()
@@ -160,14 +214,17 @@ class AppSettings(UuidAuditedModel):
         except AppSettings.DoesNotExist:
             pass
         update_fields = ["routable", "autodeploy", "autorollback", "autoscale", "label"]
+        autoscale_changes = {}
         try:
             for field in update_fields:
                 if ignore_update_fields is None or field not in ignore_update_fields:
-                    getattr(
+                    changes = getattr(
                         self,
                         "_update_%s" % field,
                         partial(self._update_field, field)
                     )(previous_settings)
+                    if field == 'autoscale':
+                        autoscale_changes = changes or {}
         except (UnprocessableEntity, NotFound):
             raise
         except Exception as e:
@@ -177,6 +234,18 @@ class AppSettings(UuidAuditedModel):
         if not self.summary and previous_settings:
             self.delete()
             raise AlreadyExists("{} changed nothing".format(self.app.workspace.id))
+        routable_changed = (
+            previous_settings is not None and previous_settings.routable != self.routable)
         super(AppSettings, self).save(**kwargs)
+        if routable_changed or autoscale_changes:
+            transaction.on_commit(partial(
+                self._apply_after_commit,
+                self.pk,
+                self.app.pk,
+                routable_changed,
+                previous_settings.routable,
+                autoscale_changes,
+                previous_settings.autoscale.copy(),
+            ))
         summary = ' '.join(self.summary)
         self.log('summary of app setting changes: {}'.format(summary), logging.DEBUG)
