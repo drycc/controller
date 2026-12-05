@@ -13,7 +13,7 @@ steps:
       from_secret: codename
     DEV_REGISTRY:
       from_secret: dev_registry
-  when: &e2e-when
+  when:
     event:
     - pull_request
     - push

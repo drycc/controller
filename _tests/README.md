@@ -67,8 +67,16 @@ Extended: `networking`, `volumes-nfs`, `volumes-oss`, `usage-outbox`,
 | `E2E_KEEP` | `0` | Keep the cluster and artifacts |
 | `DEV_REGISTRY` | `registry.drycc.cc` | Registry for the built image |
 | `CODENAME` | `trixie` | Base image codename |
-| `VERSION` | current short SHA | Image tag |
+| `VERSION` | `git-<short SHA>` | Image tag |
 | `BACKEND` | `mountpoint` | OSS CSI backend (`mountpoint` or `geesefs`) |
+| `E2E_STORAGE_ACCESS_KEY` | `e2e-access-key` | Storage fixture credentials |
+| `E2E_STORAGE_SECRET_KEY` | generated test value | Storage fixture credentials |
+| `STORAGE_REF` | `main` | drycc/storage git ref used for the CSI chart |
+| `STORAGE_IMAGE_TAG` | `canary` | drycc/storage image tag |
+| `GATEWAY_API_VERSION` | `v1.7.0` | Gateway API CRD release |
+| `CERT_MANAGER_VERSION` | `v1.21.3` | cert-manager CRD release |
+| `CLUSTER` | generated | kind cluster name |
+| `KUBECONFIG` | generated | kind kubeconfig path |
 
 ## Known limitations
 

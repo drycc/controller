@@ -53,6 +53,11 @@ scenario_install() {
   kubectl get mutatingwebhookconfiguration drycc-controller-mutate \
     -o jsonpath='{.webhooks[0].clientConfig.caBundle}' | grep -q .
   kubectl -n drycc exec deployment/drycc-controller-api -- curl -fsS localhost:8000/healthz
+  kubectl -n drycc exec deployment/drycc-controller-api -- curl -fsS localhost:8000/readiness
+  [ "$(kubectl -n drycc get cronjob -o name | wc -l)" -ge 2 ]
+  kubectl -n drycc get serviceaccount drycc-controller > /dev/null
+  kubectl get clusterrole drycc:drycc-controller > /dev/null
+  kubectl get clusterrolebinding drycc:drycc-controller > /dev/null
 }
 scenario_auth() {
   python3 "$SCRIPT_DIR/e2e_client.py" auth
@@ -136,6 +141,9 @@ main() {
   if selected_scenarios | grep -qx volumes-oss; then
     install_storage
     create_storage_bucket
+  fi
+  if selected_scenarios | grep -qx volumes-nfs; then
+    install_nfs_fixture
   fi
   prepare_test_access
 

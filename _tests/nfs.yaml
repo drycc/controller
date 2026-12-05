@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nfs-server
+  namespace: drycc
+  labels:
+    heritage: drycc
+    component: e2e-nfs
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      component: e2e-nfs
+  template:
+    metadata:
+      labels:
+        component: e2e-nfs
+    spec:
+      containers:
+      - name: nfs-server
+        image: docker.io/itsthenetwork/nfs-server-alpine:12
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          privileged: true
+        env:
+        - name: SHARED_DIRECTORY
+          value: /nfsshare
+        ports:
+        - name: nfs
+          containerPort: 2049
+        volumeMounts:
+        - name: share
+          mountPath: /nfsshare
+      volumes:
+      - name: share
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nfs-server
+  namespace: drycc
+  labels:
+    heritage: drycc
+    component: e2e-nfs
+spec:
+  selector:
+    component: e2e-nfs
+  ports:
+  - name: nfs
+    port: 2049
+    targetPort: nfs
