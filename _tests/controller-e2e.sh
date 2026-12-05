@@ -52,7 +52,9 @@ scenario_install() {
     -o jsonpath='{.webhooks[0].clientConfig.caBundle}' | grep -q .
   kubectl -n drycc exec deployment/drycc-controller-api -- curl -fsS localhost:8000/healthz
 }
-scenario_auth() { :; }
+scenario_auth() {
+  python3 "$SCRIPT_DIR/e2e_client.py" auth
+}
 scenario_app_lifecycle() { :; }
 scenario_deploy_scale() { :; }
 scenario_admission() { :; }
@@ -105,6 +107,7 @@ main() {
   done < <(selected_scenarios)
 
   prepare_environment
+  prepare_test_access
 
   while IFS= read -r scenario; do
     run_scenario "$scenario"

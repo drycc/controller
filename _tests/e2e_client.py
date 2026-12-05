@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Controller E2E REST and Kubernetes assertions (Python stdlib only)."""
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+SCENARIOS = {}
+
+
+class ApiError(Exception):
+    def __init__(self, status, body=None):
+        self.status = status
+        self.body = body
+        super().__init__(f"HTTP {status}: {body}")
+
+
+class Api:
+    def __init__(self, base_url, token=None):
+        self.base_url = base_url.rstrip("/")
+        self.token = token
+
+    def request(self, method, path, body=None):
+        url = f"{self.base_url}/{path.lstrip('/')}"
+        data = None
+        headers = {"Accept": "application/json"}
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        if self.token:
+            headers["Authorization"] = f"Token {self.token}"
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.status, self._parse(response.read())
+        except urllib.error.HTTPError as error:
+            raise ApiError(error.code, self._parse(error.read())) from error
+
+    @staticmethod
+    def _parse(payload):
+        if not payload:
+            return {}
+        text = payload.decode("utf-8")
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return {"raw": text}
+
+    def get(self, path):
+        return self.request("GET", path)[1] or {}
+
+    def post(self, path, body=None):
+        return self.request("POST", path, body)[1] or {}
+
+    def patch(self, path, body=None):
+        return self.request("PATCH", path, body)[1] or {}
+
+    def delete(self, path):
+        self.request("DELETE", path)
+        return None
+
+
+def run_kubectl(*args):
+    result = subprocess.run(
+        ["kubectl", *args], check=True, text=True, capture_output=True)
+    return result.stdout.strip()
+
+
+def kubectl_json(kind, name=None, namespace=None):
+    args = ["get", kind]
+    if name:
+        args.append(name)
+    if namespace:
+        args.extend(["-n", namespace])
+    args.extend(["-o", "json"])
+    return json.loads(run_kubectl(*args))
+
+
+class raises:
+    def __init__(self, exception_type):
+        self.exception_type = exception_type
+        self.value = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exception_type, exception, traceback):
+        if exception_type is None:
+            raise AssertionError(f"expected {self.exception_type.__name__}")
+        if not issubclass(exception_type, self.exception_type):
+            return False
+        self.value = exception
+        return True
+
+
+def wait_until(function, timeout, interval=1.0):
+    deadline = time.time() + timeout
+    last_error = None
+    while time.time() < deadline:
+        try:
+            result = function()
+            if result:
+                return result
+        except Exception as error:  # noqa: BLE001 - keep polling through transient errors
+            last_error = error
+        time.sleep(interval)
+    if last_error is not None:
+        raise last_error
+    raise TimeoutError(f"condition not met within {timeout}s")
+
+
+def env(name, default=None):
+    value = os.environ.get(name, default)
+    if value is None or value == "":
+        raise RuntimeError(f"environment variable {name} is required")
+    return value
+
+
+def ensure_workspace(api, name):
+    try:
+        return api.get(f"/v2/workspaces/{name}")
+    except ApiError as error:
+        if error.status != 404:
+            raise
+    return api.post("/v2/workspaces", {
+        "id": name,
+        "email": f"{name}@example.test",
+    })
+
+
+def scenario(name):
+    def register(function):
+        SCENARIOS[name] = function
+        return function
+    return register
+
+
+@scenario("auth")
+def auth():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    assert api.get("/v2/apps")["count"] >= 0
+    anonymous = Api(env("DRYCC_API_URL"), None)
+    with raises(ApiError) as error:
+        anonymous.get("/v2/apps")
+    assert error.value.status == 401
+
+
+def main():
+    if len(sys.argv) != 2:
+        print("usage: e2e_client.py <scenario>", file=sys.stderr)
+        return 2
+    name = sys.argv[1]
+    if name == "--list":
+        print("\n".join(sorted(SCENARIOS)))
+        return 0
+    function = SCENARIOS.get(name)
+    if function is None:
+        print(f"unknown scenario: {name}", file=sys.stderr)
+        return 2
+    function()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

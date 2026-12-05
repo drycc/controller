@@ -160,6 +160,49 @@ prepare_environment() {
   install_controller
 }
 
+start_port_forward() {
+  log "port-forward Controller API"
+  kubectl -n drycc port-forward service/drycc-controller-api 8000:80 > /dev/null 2>&1 &
+  PORT_FORWARD_PID=$!
+  export DRYCC_API_URL=${DRYCC_API_URL:-http://127.0.0.1:8000}
+  if ! wait_for 60 curl -fsS "$DRYCC_API_URL/healthz" > /dev/null; then
+    fail "Controller API did not become reachable at $DRYCC_API_URL"
+  fi
+}
+
+seed_user() {
+  kubectl -n drycc exec deployment/drycc-controller-api -- \
+    env LD_LIBRARY_PATH=/opt/drycc/python/lib \
+    /workspace/.venv/bin/python /workspace/manage.py shell -c '
+from django.contrib.auth import get_user_model
+from api.models.base import Token
+User = get_user_model()
+user = User.objects.filter(username="e2e").first()
+if user is None:
+    last_id = User.objects.order_by("-id").values_list("id", flat=True).first() or 0
+    user = User.objects.create(
+        id=last_id + 1, username="e2e", email="e2e@example.test", is_active=True)
+if not user.is_active:
+    user.is_active = True
+    user.save(update_fields=["is_active"])
+token = Token.objects.filter(owner=user).first()
+if token is None:
+    token = Token.objects.create(owner=user, oauth={
+        "access_token": "e2e", "expires_in": 604800,
+        "token_type": "Bearer", "scope": "openid", "refresh_token": "e2e"})
+print(token.key)
+' 2> /dev/null | tail -n 1
+}
+
+prepare_test_access() {
+  start_port_forward
+  DRYCC_TOKEN=$(seed_user)
+  if [ -z "$DRYCC_TOKEN" ]; then
+    fail "failed to seed a Controller API token"
+  fi
+  export DRYCC_TOKEN
+}
+
 dump_diagnostics() {
   set +e
   printf '\n===== diagnostics =====\n' >&2
