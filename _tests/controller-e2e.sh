@@ -76,7 +76,9 @@ scenario_networking() {
 scenario_volumes_nfs() {
   python3 "$SCRIPT_DIR/e2e_client.py" volumes-nfs
 }
-scenario_volumes_oss() { :; }
+scenario_volumes_oss() {
+  python3 "$SCRIPT_DIR/e2e_client.py" volumes-oss
+}
 scenario_usage_outbox() { :; }
 scenario_reconcile() { :; }
 
@@ -121,6 +123,10 @@ main() {
   done < <(selected_scenarios)
 
   prepare_environment
+  if selected_scenarios | grep -qx volumes-oss; then
+    install_storage
+    create_storage_bucket
+  fi
   prepare_test_access
 
   while IFS= read -r scenario; do

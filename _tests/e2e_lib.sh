@@ -9,6 +9,11 @@ if [ -z "${E2E_TMP:-}" ]; then
 fi
 mkdir -p "$E2E_TMP/bin"
 
+STORAGE_ACCESS_KEY=${STORAGE_ACCESS_KEY:-e2e-access-key}
+STORAGE_SECRET_KEY=${STORAGE_SECRET_KEY:-e2e-secret-key-7c0f9a2b4d}
+export E2E_STORAGE_ACCESS_KEY="$STORAGE_ACCESS_KEY"
+export E2E_STORAGE_SECRET_KEY="$STORAGE_SECRET_KEY"
+
 log() { printf '\033[32m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[33mWARN: %s\033[0m\n' "$*" >&2; }
 fail() {
@@ -207,6 +212,58 @@ prepare_environment() {
   install_cert_manager_crds
   install_deps
   install_controller
+}
+
+install_storage() {
+  local tag=${STORAGE_IMAGE_TAG:-canary}
+  local src=${STORAGE_SRC:-$E2E_TMP/storage}
+  if [ ! -d "$src/charts/storage" ]; then
+    log "clone drycc/storage"
+    git clone --depth 1 https://github.com/drycc/storage "$src" > /dev/null 2>&1
+  fi
+  local images=(
+    "$DEV_REGISTRY/drycc/storage:$tag"
+    "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.15.0"
+    "registry.k8s.io/sig-storage/livenessprobe:v2.16.0"
+  )
+  local image archive
+  for image in "${images[@]}"; do
+    podman image exists "$image" || podman pull "$image"
+    archive="$E2E_TMP/$(echo "$image" | tr '/:' '__').tar"
+    podman save --format docker-archive -o "$archive" "$image" > /dev/null
+    kind_load_retry "$archive"
+    rm -f "$archive"
+  done
+  log "install storage chart with CSI"
+  helm dependency build "$src/charts/storage" > /dev/null
+  helm upgrade --install drycc-storage "$src/charts/storage" \
+    --namespace drycc \
+    --set replicas=2 --set zones=1 --set drivesPerNode=1 \
+    --set otelcolResources.limits.memory=512Mi \
+    --set imageRegistry="$DEV_REGISTRY" --set imageOrg=drycc \
+    --set imageTag="$tag" --set imagePullPolicy=IfNotPresent \
+    --set accesskey="$STORAGE_ACCESS_KEY" --set secretkey="$STORAGE_SECRET_KEY" \
+    --set csi.enabled=true --wait --timeout 600s
+  kubectl -n drycc rollout status statefulset/drycc-storage --timeout=300s
+  kubectl -n drycc rollout status daemonset/drycc-storage-csi --timeout=300s
+}
+
+create_storage_bucket() {
+  local bucket=${1:-e2e-bucket}
+  log "create storage bucket $bucket"
+  kubectl -n drycc port-forward svc/drycc-storage 19000:9000 > /dev/null 2>&1 &
+  local forward_pid=$!
+  if ! wait_for 60 bash -c 'exec 3<>/dev/tcp/127.0.0.1/19000'; then
+    kill "$forward_pid" 2> /dev/null
+    fail "storage service did not become reachable"
+  fi
+  RCLONE_CONFIG_STORAGE_TYPE=s3 \
+  RCLONE_CONFIG_STORAGE_PROVIDER=Other \
+  RCLONE_CONFIG_STORAGE_ENDPOINT=http://127.0.0.1:19000 \
+  RCLONE_CONFIG_STORAGE_ACCESS_KEY_ID="$STORAGE_ACCESS_KEY" \
+  RCLONE_CONFIG_STORAGE_SECRET_ACCESS_KEY="$STORAGE_SECRET_KEY" \
+    rclone mkdir "storage:$bucket" || true
+  kill "$forward_pid" 2> /dev/null
 }
 
 start_port_forward() {

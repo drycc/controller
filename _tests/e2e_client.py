@@ -159,6 +159,12 @@ def delete_if_exists(api, app):
     # create return 409; clear it before the scenario retries.
     if run_kubectl("get", "namespace", app, "--ignore-not-found", "-o", "name"):
         run_kubectl("delete", "namespace", app, "--ignore-not-found", "--wait=true")
+    for persistent_volume in kubectl_json("pv").get("items", []):
+        claim = persistent_volume.get("spec", {}).get("claimRef", {})
+        if claim.get("namespace") == app:
+            run_kubectl(
+                "delete", "pv", persistent_volume["metadata"]["name"],
+                "--ignore-not-found", "--wait=true")
 
 
 def wait_namespace_gone(app, timeout):
@@ -281,6 +287,26 @@ def wait_deployment_mount(app, ptype, volume, timeout):
         return None
 
     return wait_until(mounted, timeout)
+
+
+def wait_mounted_pod_ready(app, ptype, volume, timeout):
+    def ready():
+        for pod in kubectl_json("pods", None, app)["items"]:
+            labels = pod.get("metadata", {}).get("labels", {})
+            if labels.get("type") != ptype:
+                continue
+            claims = {
+                item.get("name"): item.get(
+                    "persistentVolumeClaim", {}).get("claimName")
+                for item in pod.get("spec", {}).get("volumes", [])
+            }
+            if claims.get(volume) != volume:
+                continue
+            if _pod_ready(pod):
+                return pod
+        return None
+
+    return wait_until(ready, timeout)
 
 
 def create_run_job(app, name, seconds=5):
@@ -479,6 +505,70 @@ def volumes_nfs():
     kubectl_json("persistentvolumeclaim", "data", app)
     api.patch(f"/v2/apps/{app}/volumes/data/path", {"path": {"web": "/data"}})
     wait_deployment_mount(app, "web", "data", timeout=180)
+
+
+@scenario("volumes-oss")
+def volumes_oss():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    app = prepare_deployed_app(api, "e2e-oss")
+    api.post(f"/v2/apps/{app}/volumes", {
+        "name": "objects", "type": "oss", "size": "1G",
+        "parameters": {"oss": {
+            "bucket": "e2e-bucket",
+            "server": "http://drycc-storage.drycc.svc:9000",
+            "access_key": env("E2E_STORAGE_ACCESS_KEY"),
+            "secret_key": env("E2E_STORAGE_SECRET_KEY"),
+            "backend": "mountpoint", "path_style": True,
+        }},
+    })
+    find_pv_for_claim(app, "objects")
+    kubectl_json("persistentvolumeclaim", "objects", app)
+    kubectl_json("secret", "objects-oss-creds", app)
+    api.patch(f"/v2/apps/{app}/volumes/objects/path", {"path": {"web": "/objects"}})
+    wait_deployment_mount(app, "web", "objects", timeout=300)
+    pod = wait_mounted_pod_ready(app, "web", "objects", timeout=300)
+    assert_file_roundtrip(
+        app, "web", "/objects", "hello-e2e", pod=pod["metadata"]["name"])
+    restart_deployment(app, "web")
+    pod = wait_mounted_pod_ready(app, "web", "objects", timeout=300)
+    assert_file_roundtrip(
+        app, "web", "/objects", "hello-e2e", pod=pod["metadata"]["name"])
+    assert_no_secret_in_pv_or_logs(app, "objects")
+
+
+def assert_file_roundtrip(app, ptype, path, value, pod=None):
+    target = f"{path}/e2e-roundtrip.txt"
+    target_ref = pod or f"deployment/{app}-{ptype}"
+    run_kubectl(
+        "exec", target_ref, "-n", app, "--",
+        "sh", "-c", f"set -e; printf '%s' '{value}' > {target}")
+    output = run_kubectl(
+        "exec", target_ref, "-n", app, "--", "cat", target)
+    assert output == value, output
+
+
+def restart_deployment(app, ptype):
+    run_kubectl("rollout", "restart", f"deployment/{app}-{ptype}", "-n", app)
+    run_kubectl(
+        "rollout", "status", f"deployment/{app}-{ptype}", "-n", app,
+        "--timeout=300s")
+
+
+def assert_no_secret_in_pv_or_logs(app, volume):
+    secret = env("E2E_STORAGE_SECRET_KEY")
+    persistent_volume = find_pv_for_claim(app, volume)
+    assert secret not in json.dumps(persistent_volume)
+    logs = run_kubectl(
+        "logs", "-n", "drycc", "-l", "app=drycc-storage-csi-mount",
+        "--tail=200")
+    assert secret not in logs
+    for pod in kubectl_json("pods", None, "drycc")["items"]:
+        labels = pod.get("metadata", {}).get("labels", {})
+        if labels.get("app") != "drycc-storage-csi-mount":
+            continue
+        for container in pod.get("spec", {}).get("containers", []):
+            command = container.get("command", []) + container.get("args", [])
+            assert secret not in json.dumps(command)
 
 
 def main():
