@@ -164,6 +164,68 @@ def wait_namespace_gone(app, timeout):
     )
 
 
+def build_app(api, app):
+    image = env("E2E_SAMPLE_IMAGE")
+    build = api.post(
+        f"/v2/apps/{app}/build", {"image": image, "stack": "container"})
+    assert build["image"] == image
+    return build
+
+
+def latest_release(api, app):
+    body = api.get(f"/v2/apps/{app}/releases")
+    releases = body.get("results", body) if isinstance(body, dict) else body
+    return max(releases, key=lambda release: release["version"])
+
+
+def wait_release(api, app, version, timeout):
+    def succeeded():
+        release = api.get(f"/v2/apps/{app}/releases/v{version}")
+        if release.get("failed") or release.get("state") != "succeed":
+            return None
+        return release
+    return wait_until(succeeded, timeout)
+
+
+def _pod_ready(pod):
+    for condition in pod.get("status", {}).get("conditions", []):
+        if condition.get("type") == "Ready":
+            return condition.get("status") == "True"
+    return False
+
+
+def wait_pod_ready(app, labels, timeout):
+    selector = ",".join(f"{key}={value}" for key, value in labels.items())
+
+    def ready():
+        body = json.loads(
+            run_kubectl("get", "pods", "-n", app, "-l", selector, "-o", "json"))
+        return next((pod for pod in body["items"] if _pod_ready(pod)), None)
+
+    return wait_until(ready, timeout)
+
+
+def assert_workload(app, version):
+    kubectl_json("deployment", f"{app}-web", app)
+    kubectl_json("service", app, app)
+    kubectl_json("secret", f"{app}-web-v{version}-env", app)
+    kubectl_json("gateway", app, app)
+    kubectl_json("httproute", app, app)
+    wait_pod_ready(app, {"type": "web", "version": f"v{version}"}, timeout=300)
+
+
+def prepare_deployed_app(api, base):
+    workspace = workspace_name(base)
+    ensure_workspace(api, workspace)
+    delete_if_exists(api, base)
+    create_app(api, base, workspace)
+    build_app(api, base)
+    version = latest_release(api, base)["version"]
+    wait_release(api, base, version, timeout=300)
+    assert_workload(base, version)
+    return base
+
+
 def scenario(name):
     def register(function):
         SCENARIOS[name] = function
@@ -195,6 +257,22 @@ def app_lifecycle():
     assert kubectl_json("networkpolicy", None, app)["items"]
     delete_app(api, app)
     wait_namespace_gone(app, 120)
+
+
+@scenario("deploy-scale")
+def deploy_scale():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    app = "e2e-deploy"
+    workspace = workspace_name(app)
+    ensure_workspace(api, workspace)
+    delete_if_exists(api, app)
+    create_app(api, app, workspace)
+    image = env("E2E_SAMPLE_IMAGE")
+    build = api.post(f"/v2/apps/{app}/build", {"image": image, "stack": "container"})
+    assert build["image"] == image
+    version = latest_release(api, app)["version"]
+    wait_release(api, app, version, timeout=300)
+    assert_workload(app, version)
 
 
 def main():

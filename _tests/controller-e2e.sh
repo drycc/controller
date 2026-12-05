@@ -58,7 +58,9 @@ scenario_auth() {
 scenario_app_lifecycle() {
   python3 "$SCRIPT_DIR/e2e_client.py" app-lifecycle
 }
-scenario_deploy_scale() { :; }
+scenario_deploy_scale() {
+  python3 "$SCRIPT_DIR/e2e_client.py" deploy-scale
+}
 scenario_admission() { :; }
 scenario_archive() { :; }
 scenario_resource_quota() { :; }

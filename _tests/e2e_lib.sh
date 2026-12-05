@@ -89,6 +89,7 @@ preload_images() {
     "$DEV_REGISTRY/drycc/python-dev:latest"
     "docker.io/library/postgres:17-alpine"
     "docker.io/valkey/valkey:8-alpine"
+    "docker.io/library/busybox:1.37"
   )
   local image archive
   for image in "${images[@]}"; do
@@ -108,6 +109,16 @@ build_and_load() {
   podman save --format docker-archive -o "$archive" "$image" > /dev/null
   kind_load_retry "$archive"
   rm -f "$archive"
+
+  local sample_image="$DEV_REGISTRY/drycc/controller-e2e-sample:$VERSION"
+  log "build sample app image $sample_image"
+  podman build -t "$sample_image" "$SCRIPT_DIR/sample-app" > /dev/null
+  archive="$E2E_TMP/sample-image-$CLUSTER.tar"
+  podman save --format docker-archive -o "$archive" "$sample_image" > /dev/null
+  kind_load_retry "$archive"
+  rm -f "$archive"
+  export E2E_SAMPLE_IMAGE="$sample_image"
+
   preload_images
 }
 
@@ -139,6 +150,7 @@ install_deps() {
   kubectl apply -f "$SCRIPT_DIR/deps.yaml"
   kubectl -n drycc rollout status deployment/postgres --timeout=180s
   kubectl -n drycc rollout status deployment/valkey --timeout=180s
+  kubectl -n drycc rollout status deployment/quickwit-stub --timeout=120s
 }
 
 install_controller() {
@@ -152,15 +164,28 @@ install_controller() {
   fi
   helm upgrade --install drycc-controller "$REPO_ROOT/charts/controller" \
     --namespace drycc --create-namespace \
+    -f "$SCRIPT_DIR/values.yaml" \
     --set imageRegistry="$DEV_REGISTRY" --set imageOrg=drycc \
     --set imageTag="$VERSION" --set imagePullPolicy=IfNotPresent \
+    --set appImagePullPolicy=IfNotPresent \
+    --set appGatewayClass=e2e \
     --set databaseUrl="postgres://postgres:postgres@postgres.drycc.svc:5432/controller" \
     --set databaseReplicaUrl="postgres://postgres:postgres@postgres.drycc.svc:5432/controller" \
     --set valkeyUrl="redis://valkey.drycc.svc:6379/0" \
     --set database.enabled=false --set valkey.enabled=false \
     --set passport.enabled=false --set victoriametrics.enabled=false \
-    --set registry.enabled=false \
+    --set registry.enabled=true \
+    --set environment.DRYCC_CONTROLLER_THROTTLE_RATES_USER=10000/min \
+    --set environment.DRYCC_CONTROLLER_THROTTLE_RATES_ANON=10000/min \
     --wait --timeout 600s
+  # ConfigMap-only changes (templates, throttle rates) do not roll Pods.
+  kubectl -n drycc rollout restart deployment/drycc-controller-api \
+    deployment/drycc-controller-celery deployment/drycc-controller-metric \
+    deployment/drycc-controller-mutate > /dev/null
+  kubectl -n drycc rollout status deployment/drycc-controller-api --timeout=300s
+  kubectl -n drycc rollout status deployment/drycc-controller-celery --timeout=300s
+  kubectl -n drycc rollout status deployment/drycc-controller-metric --timeout=300s
+  kubectl -n drycc rollout status deployment/drycc-controller-mutate --timeout=300s
 }
 
 prepare_environment() {

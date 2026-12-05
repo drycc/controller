@@ -1,0 +1,74 @@
+# E2E-only chart values.
+#
+# The default app NetworkPolicy allows same-workspace traffic and public IPs
+# only, which blocks the Controller's best-effort HTTP health check from the
+# `drycc` namespace. Allow that namespace so deploys complete quickly; the
+# template still renders the workspace selector for every App.
+config:
+  networkPolicyTemplate: |
+    {
+      "spec": {
+        "podSelector": {
+          "matchExpressions": [
+            {
+              "key": "drycc.cc/workspace",
+              "operator": "Exists"
+            }
+          ]
+        },
+        "policyTypes": [
+          "Ingress"
+        ],
+        "ingress": [
+          {
+            "from": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "drycc.cc/workspace": "{{ "{{workspace}}" }}"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "from": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "drycc"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "from": [
+              {
+                "ipBlock": {
+                  "cidr": "0.0.0.0/0",
+                  "except": [
+                    "10.0.0.0/8",
+                    "172.16.0.0/12",
+                    "192.168.0.0/16"
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "from": [
+              {
+                "ipBlock": {
+                  "cidr": "::/0",
+                  "except": [
+                    "fc00::/7",
+                    "fe80::/10"
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
