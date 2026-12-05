@@ -402,7 +402,7 @@ cleanup() {
     PORT_FORWARD_PID=
   fi
   if [ "${E2E_KEEP:-0}" != "1" ] && [ "${E2E_REUSE:-0}" != "1" ] && [ -n "${CLUSTER:-}" ]; then
-    # The mutate webhook uses failurePolicy: Fail; remove it before deleting
+    # Remove the observational mutate webhook before deleting the namespace.
     # the cluster so namespace teardown cannot block on a missing mutate Pod.
     if command -v kubectl > /dev/null 2>&1; then
       kubectl delete mutatingwebhookconfiguration "${CLUSTER}-controller-mutate" --ignore-not-found > /dev/null 2>&1

@@ -13,7 +13,7 @@ metadata:
     heritage: drycc
 webhooks:
 - name: mutate.drycc.cc
-  sideEffects: None
+  sideEffects: NoneOnDryRun
   admissionReviewVersions: ["v1"]
   clientConfig:
     caBundle: {{ (include "common.secrets.lookup" (dict "secret" "controller-mutate-cert" "key" "ca.crt" "defaultValue" $ca.Cert "context" $)) }}
@@ -21,7 +21,7 @@ webhooks:
       name: drycc-controller-mutate
       namespace: "{{ .Release.Namespace }}"
       path: "{{ printf "/v2/mutate/%s/" ((include "common.secrets.lookup" (dict "secret" "controller-mutate-cert" "key" "key" "defaultValue" $key "context" $)) | b64dec) }}"
-  failurePolicy: Fail
+  failurePolicy: Ignore
   rules:
   - operations: ["UPDATE"]
     apiGroups: ["batch"]

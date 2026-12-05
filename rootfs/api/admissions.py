@@ -1,7 +1,32 @@
+import logging
+
+from django.db import DatabaseError
 from django.db.models import F, Func, Value, JSONField
 from rest_framework.request import Request
 
 from api import models
+
+
+logger = logging.getLogger(__name__)
+
+
+def _set_structure(request, app_id, ptype, replicas):
+    """Best-effort replica mirror; admission must not depend on PostgreSQL."""
+    if request.get('dryRun'):
+        return True
+    try:
+        models.app.App.objects.filter(id=app_id).update(
+            structure=Func(
+                F("structure"),
+                Value([ptype]),
+                Value(replicas, JSONField()),
+                function="jsonb_set",
+            )
+        )
+    except DatabaseError:
+        logger.exception(
+            'Admission replica mirror failed for app %s ptype %s', app_id, ptype)
+    return True
 
 
 class BaseHandler(object):
@@ -37,19 +62,7 @@ class JobsStatusHandler(BaseHandler):
         elif "succeeded" in status or "failed" in status:
             replicas -= 1
         replicas = 0 if replicas < 0 else replicas
-        # jsonb_set on a single row is atomic at the PostgreSQL level; no lock
-        # is needed because `replicas` is computed from the request payload
-        # alone (not read-modify-write of app.structure). Filter touches 0 rows
-        # if the app no longer exists, which is safe.
-        models.app.App.objects.filter(id=app_id).update(
-            structure=Func(
-                F("structure"),
-                Value([ptype]),
-                Value(replicas, JSONField()),
-                function="jsonb_set",
-            )
-        )
-        return True
+        return _set_structure(request, app_id, ptype, replicas)
 
 
 class DeploymentsScaleHandler(BaseHandler):
@@ -74,15 +87,4 @@ class DeploymentsScaleHandler(BaseHandler):
         if not ptype:
             return True
         replicas = request["object"]["spec"].get("replicas", 0)
-        # jsonb_set is an atomic single-row UPDATE in PostgreSQL; no lock is
-        # needed because `replicas` comes straight from the request payload.
-        # Filter touches 0 rows if the app no longer exists, which is safe.
-        models.app.App.objects.filter(id=app_id).update(
-            structure=Func(
-                F("structure"),
-                Value([ptype]),
-                Value(replicas, JSONField()),
-                function="jsonb_set",
-            )
-        )
-        return True
+        return _set_structure(request, app_id, ptype, replicas)

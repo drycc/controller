@@ -1,7 +1,10 @@
 import os
 import json
+from unittest import mock
+
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db import OperationalError
 from rest_framework.test import APIRequestFactory
 from api.models.app import App
 from api import admissions
@@ -63,3 +66,32 @@ class AdmissionsTest(DryccTransactionTestCase):
                 self.assertEqual(handler.handle(request), True)
                 app = App.objects.get(id=app_id)
                 self.assertEqual(app.structure.get(ptype, 0), scale)
+
+    def test_database_failure_does_not_block_admission(self, requests_mock):
+        cases = (
+            ("deployment_scale.json", admissions.DeploymentsScaleHandler),
+            ("job_status_create_ok.json", admissions.JobsStatusHandler),
+        )
+        for case, admission_class in cases:
+            with self.subTest(case=case), open(
+                    os.path.join(TEST_ROOT, "admissions", case)) as fixture:
+                request = json.loads(fixture.read())["request"]
+                with mock.patch(
+                        'api.admissions.models.app.App.objects.filter') as app_filter:
+                    app_filter.return_value.update.side_effect = OperationalError('db down')
+                    self.assertTrue(admission_class().handle(request))
+
+    def test_dry_run_does_not_write(self, requests_mock):
+        cases = (
+            ("deployment_scale.json", admissions.DeploymentsScaleHandler),
+            ("job_status_create_ok.json", admissions.JobsStatusHandler),
+        )
+        for case, admission_class in cases:
+            with self.subTest(case=case), open(
+                    os.path.join(TEST_ROOT, "admissions", case)) as fixture:
+                request = json.loads(fixture.read())["request"]
+                request['dryRun'] = True
+                with mock.patch(
+                        'api.admissions.models.app.App.objects.filter') as app_filter:
+                    self.assertTrue(admission_class().handle(request))
+                    app_filter.assert_not_called()
