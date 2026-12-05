@@ -149,7 +149,11 @@ def delete_if_exists(api, app):
     try:
         api.delete(f"/v2/apps/{app}")
     except ApiError as error:
-        if error.status != 404:
+        if error.status == 409:
+            # The App is archived; archived Apps reject deletes until restored.
+            api.post(f"/v2/apps/{app}/unarchive")
+            api.delete(f"/v2/apps/{app}")
+        elif error.status != 404:
             raise
     # A failed create can leave an orphan namespace that would make the next
     # create return 409; clear it before the scenario retries.
@@ -225,6 +229,21 @@ def wait_app_structure(api, app, ptype, replicas, timeout):
         return structure.get(ptype) == replicas
 
     return wait_until(matches, timeout)
+
+
+def deployment_replicas(app, ptype):
+    deployment = kubectl_json("deployment", f"{app}-{ptype}", app)
+    return deployment.get("spec", {}).get("replicas", 0)
+
+
+def hpa_scale_up_disabled(app, ptype):
+    hpa = kubectl_json("hpa", f"{app}-{ptype}", app)
+    annotations = hpa.get("metadata", {}).get("annotations", {})
+    scale_up = hpa.get("spec", {}).get("behavior", {}).get("scaleUp", {})
+    return (
+        "drycc.cc/archive" in annotations
+        and scale_up.get("selectPolicy") == "Disabled"
+    )
 
 
 def create_run_job(app, name, seconds=5):
@@ -355,6 +374,23 @@ def admission():
     create_run_job(app, "e2e-run", seconds=5)
     wait_app_structure(api, app, "run", 1, timeout=120)
     wait_app_structure(api, app, "run", 0, timeout=120)
+
+
+@scenario("archive")
+def archive():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    app = prepare_deployed_app(api, "e2e-archive")
+    api.post(f"/v2/apps/{app}/settings", {
+        "autoscale": {"web": {"min": 1, "max": 3, "cpu_percent": 50}}})
+    wait_hpa(app, "web", timeout=120)
+    api.post(f"/v2/apps/{app}/archive")
+    with raises(ApiError) as error:
+        api.get(f"/v2/apps/{app}/pods")
+    assert error.value.status == 409
+    wait_until(lambda: deployment_replicas(app, "web") == 0, 120)
+    wait_until(lambda: hpa_scale_up_disabled(app, "web"), 60)
+    api.post(f"/v2/apps/{app}/unarchive")
+    wait_deployment_replicas(app, "web", 1, timeout=180)
 
 
 def main():
