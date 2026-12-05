@@ -192,7 +192,9 @@ def latest_release(api, app):
 def wait_release(api, app, version, timeout):
     def succeeded():
         release = api.get(f"/v2/apps/{app}/releases/v{version}")
-        if release.get("failed") or release.get("state") != "succeed":
+        if release.get("failed"):
+            raise AssertionError(json.dumps(release))
+        if release.get("state") != "succeed":
             return None
         return release
     return wait_until(succeeded, timeout)
@@ -224,9 +226,15 @@ def wait_deployment_replicas(app, ptype, replicas, timeout):
     return wait_until(ready, timeout)
 
 
-def wait_hpa(app, ptype, timeout):
-    return wait_until(
-        lambda: kubectl_json("hpa", f"{app}-{ptype}", app), timeout)
+def wait_hpa(app, ptype, minimum=1, maximum=3, timeout=120):
+    def ready():
+        hpa = kubectl_json("hpa", f"{app}-{ptype}", app)
+        spec = hpa.get("spec", {})
+        if spec.get("minReplicas") != minimum or spec.get("maxReplicas") != maximum:
+            return None
+        return hpa
+
+    return wait_until(ready, timeout)
 
 
 def wait_app_structure(api, app, ptype, replicas, timeout):
@@ -395,6 +403,7 @@ def app_lifecycle():
     kubectl_json("namespace", app)
     assert kubectl_json("resourcequota", "drycc-app", app)
     assert kubectl_json("networkpolicy", None, app)["items"]
+    api.patch(f"/v2/apps/{app}", {"workspace": workspace})
     delete_app(api, app)
     wait_namespace_gone(app, 120)
 
@@ -420,12 +429,15 @@ def deploy_scale():
     assert config["values"][0]["value"] == "1"
     version = latest_release(api, app)["version"]
     wait_release(api, app, version, timeout=300)
+    secret = kubectl_json("secret", f"{app}-web-v{version}-env", app)
+    assert "e2e-value" in secret.get("data", {})
     api.post(f"/v2/apps/{app}/ptypes/scale", {"web": 2})
     wait_deployment_replicas(app, "web", 2, timeout=180)
     api.post(f"/v2/apps/{app}/settings", {
         "autoscale": {"web": {"min": 1, "max": 3, "cpu_percent": 50}}})
-    wait_hpa(app, "web", timeout=120)
+    wait_hpa(app, "web", 1, 3, timeout=120)
     wait_app_structure(api, app, "web", 2, timeout=60)
+    delete_if_exists(api, app)
 
 
 @scenario("admission")
@@ -437,6 +449,7 @@ def admission():
     create_run_job(app, "e2e-run", seconds=5)
     wait_app_structure(api, app, "run", 1, timeout=120)
     wait_app_structure(api, app, "run", 0, timeout=120)
+    delete_if_exists(api, app)
 
 
 @scenario("archive")
@@ -445,7 +458,7 @@ def archive():
     app = prepare_deployed_app(api, "e2e-archive")
     api.post(f"/v2/apps/{app}/settings", {
         "autoscale": {"web": {"min": 1, "max": 3, "cpu_percent": 50}}})
-    wait_hpa(app, "web", timeout=120)
+    wait_hpa(app, "web", 1, 3, timeout=120)
     api.post(f"/v2/apps/{app}/archive")
     with raises(ApiError) as error:
         api.get(f"/v2/apps/{app}/pods")
@@ -454,6 +467,7 @@ def archive():
     wait_until(lambda: hpa_scale_up_disabled(app, "web"), 60)
     api.post(f"/v2/apps/{app}/unarchive")
     wait_deployment_replicas(app, "web", 1, timeout=180)
+    delete_if_exists(api, app)
 
 
 @scenario("resource-quota")
@@ -490,6 +504,7 @@ def networking():
     kubectl_json("listenerset", f"{app}-http-80", app)
     kubectl_json("issuer", app, app)
     kubectl_json("certificate", f"{app}-auto-tls", app)
+    delete_if_exists(api, app)
 
 
 @scenario("volumes-nfs")
@@ -505,6 +520,7 @@ def volumes_nfs():
     kubectl_json("persistentvolumeclaim", "data", app)
     api.patch(f"/v2/apps/{app}/volumes/data/path", {"path": {"web": "/data"}})
     wait_deployment_mount(app, "web", "data", timeout=180)
+    delete_if_exists(api, app)
 
 
 @scenario("volumes-oss")
@@ -518,7 +534,7 @@ def volumes_oss():
             "server": "http://drycc-storage.drycc.svc:9000",
             "access_key": env("E2E_STORAGE_ACCESS_KEY"),
             "secret_key": env("E2E_STORAGE_SECRET_KEY"),
-            "backend": "mountpoint", "path_style": True,
+            "backend": env("E2E_OSS_BACKEND", "mountpoint"), "path_style": True,
         }},
     })
     find_pv_for_claim(app, "objects")
@@ -534,6 +550,7 @@ def volumes_oss():
     assert_file_roundtrip(
         app, "web", "/objects", "hello-e2e", pod=pod["metadata"]["name"])
     assert_no_secret_in_pv_or_logs(app, "objects")
+    delete_if_exists(api, app)
 
 
 def assert_file_roundtrip(app, ptype, path, value, pod=None):
@@ -593,6 +610,12 @@ def wait_stub_usage(app_id, timeout):
     return wait_until(lambda: usage_count(app_id) > 0, timeout)
 
 
+def set_usage_cron_suspended(suspended):
+    run_kubectl(
+        "-n", "drycc", "patch", "cronjob", "drycc-controller-cronjob-quarter",
+        "--type=merge", "-p", json.dumps({"spec": {"suspend": suspended}}))
+
+
 @scenario("usage-outbox")
 def usage_outbox():
     api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
@@ -600,6 +623,7 @@ def usage_outbox():
     ensure_workspace(api, workspace)
     delete_if_exists(api, "e2e-usage")
     try:
+        set_usage_cron_suspended(True)
         app = create_app(api, "e2e-usage", workspace)
         api.post(f"/v2/apps/e2e-usage/volumes", {
             "name": "usage-vol", "type": "nfs", "size": "1G",
@@ -607,11 +631,15 @@ def usage_outbox():
                 "server": "nfs-server.drycc.svc", "path": "/nfsshare"}},
         })
         wait_stub_usage(app["uuid"], timeout=180)
+        assert any('"identifier"' in line for line in usage_lines())
         before = usage_count(app["uuid"])
         run_manage_command("upload_pending_usage")
         after = usage_count(app["uuid"])
         assert after == before, (before, after)
+        run_manage_command("upload_pending_usage")
+        assert usage_count(app["uuid"]) == after
     finally:
+        set_usage_cron_suspended(False)
         delete_if_exists(api, "e2e-usage")
 
 
@@ -622,10 +650,14 @@ def reconcile():
     run_kubectl("-n", app, "delete", "deployment", f"{app}-web")
     run_manage_command("load_db_state_to_k8s")
     wait_deployment_replicas(app, "web", 1, timeout=180)
+    run_kubectl("-n", app, "delete", "httproute", app)
+    run_manage_command("load_db_state_to_k8s")
+    wait_until(lambda: kubectl_json("httproute", app, app), 180)
     api.post(f"/v2/apps/{app}/archive")
     run_kubectl("-n", app, "delete", "deployment", f"{app}-web")
     run_manage_command("load_db_state_to_k8s")
     assert_resource_absent("deployment", f"{app}-web", app)
+    delete_if_exists(api, app)
 
 
 def assert_resource_absent(kind, name, namespace):

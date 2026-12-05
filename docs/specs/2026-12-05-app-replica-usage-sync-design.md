@@ -313,30 +313,33 @@ Use these names consistently:
 | Location | Name |
 | --- | --- |
 | Management command | `sync_app_replicas` |
-| Helm values | `appReplicaSync` |
-| CronJob | `drycc-controller-cronjob-app-replica-sync` |
-| Template | `controller-cronjob-app-replica-sync.yaml` |
+| Helm values | `quarter.schedule`, `appReplicaSync.batchSize` |
+| CronJob | `drycc-controller-cronjob-quarter` |
+| Template | `controller-cronjob-quarter.yaml` |
 | Logs and metrics | `app replica sync` |
 
-The default schedule is every 15 minutes, offset from whole hours and the existing
-five-minute Usage outbox job:
+The shared quarter CronJob runs every 15 minutes by default:
 
 ```cron
-7,22,37,52 * * * *
+*/15 * * * *
 ```
 
 Admission normally mirrors scale operations immediately. Usage reads historical
 metrics and does not wait for this command, so a five-minute interval would add
 database and Kubernetes read load without improving billing accuracy.
 
-Add a dedicated Chart CronJob with:
+Add `sync_app_replicas` as a container in the existing quarter CronJob rather than
+creating another schedule. The quarter job:
 
-- `concurrencyPolicy: Forbid`;
-- a bounded active deadline shorter than the normal interval;
-- existing Controller job environment and RBAC;
-- a configurable `appReplicaSync.schedule` and `appReplicaSync.batchSize`;
-- primary PostgreSQL access for both reads and writes;
-- no reliance on the global `concurrencyPolicy: Replace` behavior.
+- uses `concurrencyPolicy: Forbid`;
+- keeps a bounded active deadline shorter than the normal interval;
+- uses the existing Controller job environment and RBAC;
+- exposes the cadence through `quarter.schedule` and the batch size through
+  `appReplicaSync.batchSize`;
+- reads and writes the primary PostgreSQL connection;
+- always renders because replica synchronization is a community feature, including
+  when `workflowManagerUrl` is unset. The Usage recovery container remains harmless
+  when no Manager delivery is configured.
 
 The daily `load_db_state_to_k8s` command remains the broader
 networking/resource and HPA backstop. It gains HPA repair from the latest
@@ -427,8 +430,8 @@ Operators need to distinguish:
 - `unknown`: Kubernetes or metrics was unavailable and no zero/absence conclusion
   was made.
 
-Document `sync_app_replicas`, `appReplicaSync.schedule`/`batchSize`, the hourly
-lookback setting, explicit backfill command arguments, metrics retention
+Document `sync_app_replicas`, `quarter.schedule`/`appReplicaSync.batchSize`, the
+hourly lookback setting, explicit backfill command arguments, metrics retention
 requirement, and failure runbook.
 
 ## 11. Rollout

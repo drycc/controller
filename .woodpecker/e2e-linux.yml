@@ -13,7 +13,7 @@ steps:
       from_secret: codename
     DEV_REGISTRY:
       from_secret: dev_registry
-  when: &e2e-when
+  when:
     event:
     - pull_request
     - push
@@ -30,6 +30,15 @@ steps:
     - push
     - tag
     - cron
+
+- name: e2e-oss-geesefs
+  image: bash
+  commands:
+  - PROFILE=extended E2E_ONLY=volumes-oss BACKEND=geesefs _tests/controller-e2e.sh
+  environment: *e2e-env
+  when:
+    event:
+    - tag
 
 depends_on:
 - test-linux

@@ -95,7 +95,6 @@ preload_images() {
     "docker.io/library/postgres:17-alpine"
     "docker.io/valkey/valkey:8-alpine"
     "docker.io/library/busybox:1.37"
-    "docker.io/itsthenetwork/nfs-server-alpine:12"
   )
   local image archive
   for image in "${images[@]}"; do
@@ -158,6 +157,18 @@ install_deps() {
   kubectl -n drycc rollout status deployment/postgres --timeout=180s
   kubectl -n drycc rollout status deployment/valkey --timeout=180s
   kubectl -n drycc rollout status deployment/quickwit-stub --timeout=120s
+}
+
+install_nfs_fixture() {
+  local image="docker.io/itsthenetwork/nfs-server-alpine:12"
+  local archive
+  archive="$E2E_TMP/$(echo "$image" | tr '/:' '__').tar"
+  log "install NFS fixture"
+  podman image exists "$image" || podman pull "$image"
+  podman save --format docker-archive -o "$archive" "$image" > /dev/null
+  kind_load_retry "$archive"
+  rm -f "$archive"
+  kubectl apply -f "$SCRIPT_DIR/nfs.yaml"
   kubectl -n drycc rollout status deployment/nfs-server --timeout=120s
 }
 
@@ -213,6 +224,10 @@ install_controller() {
   kubectl -n drycc rollout status deployment/drycc-controller-celery --timeout=300s
   kubectl -n drycc rollout status deployment/drycc-controller-metric --timeout=300s
   kubectl -n drycc rollout status deployment/drycc-controller-mutate --timeout=300s
+  # The webhook uses failurePolicy: Fail; wait for its Service endpoints so an
+  # early scale request cannot race the mutate Pod becoming reachable.
+  wait_for 120 bash -c \
+    'kubectl -n drycc get endpoints drycc-controller-mutate -o jsonpath="{.subsets[*].addresses[*].ip}" 2>/dev/null | grep -q .'
 }
 
 install_usage_stub() {
@@ -276,6 +291,7 @@ EOF
 }
 
 prepare_environment() {
+  require_cmd podman kubectl helm git curl python3
   setup_kind
   build_and_load
   install_gateway_crds
@@ -290,9 +306,14 @@ prepare_environment() {
 install_storage() {
   local tag=${STORAGE_IMAGE_TAG:-canary}
   local src=${STORAGE_SRC:-$E2E_TMP/storage}
+  local ref=${STORAGE_REF:-main}
+  require_cmd rclone
+  if [ ! -e /dev/fuse ]; then
+    fail "OSS volumes require /dev/fuse on the kind node"
+  fi
   if [ ! -d "$src/charts/storage" ]; then
-    log "clone drycc/storage"
-    git clone --depth 1 https://github.com/drycc/storage "$src" > /dev/null 2>&1
+    log "clone drycc/storage ($ref)"
+    git clone --depth 1 --branch "$ref" https://github.com/drycc/storage "$src" > /dev/null 2>&1
   fi
   local images=(
     "$DEV_REGISTRY/drycc/storage:$tag"
@@ -374,6 +395,7 @@ print(token.key)
 }
 
 prepare_test_access() {
+  wait_for_webhook
   start_port_forward
   DRYCC_TOKEN=$(seed_user)
   if [ -z "$DRYCC_TOKEN" ]; then
@@ -382,16 +404,38 @@ prepare_test_access() {
   export DRYCC_TOKEN
 }
 
+wait_for_webhook() {
+  log "probe mutate webhook"
+  kubectl create namespace e2e-webhook-probe --dry-run=client -o yaml | kubectl apply -f - > /dev/null
+  kubectl label namespace e2e-webhook-probe drycc.cc/app=e2e-webhook-probe --overwrite > /dev/null
+  kubectl -n e2e-webhook-probe create deployment probe \
+    --image=docker.io/library/busybox:1.37 --replicas=1 \
+    -- sh -c 'sleep 3600' > /dev/null 2>&1 || true
+  if ! wait_for 180 bash -c \
+    'kubectl -n e2e-webhook-probe scale deployment probe --replicas=2 >/dev/null 2>&1'; then
+    fail "mutate webhook did not become callable"
+  fi
+  kubectl delete namespace e2e-webhook-probe --wait=true > /dev/null 2>&1
+}
+
 dump_diagnostics() {
   set +e
-  printf '\n===== diagnostics =====\n' >&2
+  local dir="$E2E_TMP/diagnostics"
+  mkdir -p "$dir"
+  printf '\n===== diagnostics (%s) =====\n' "$dir" >&2
   if [ -n "${CLUSTER:-}" ] && command -v kubectl > /dev/null 2>&1; then
-    kubectl -n drycc get pods -o wide 2>&1
-    kubectl -n drycc get events --sort-by=.lastTimestamp 2>&1 | tail -40
-    kubectl get mutatingwebhookconfiguration 2>&1
-  fi
-  if [ -n "${E2E_TMP:-}" ] && [ -d "$E2E_TMP" ]; then
-    printf 'artifacts: %s\n' "$E2E_TMP" >&2
+    kubectl get all -A > "$dir/all.txt" 2>&1
+    kubectl -n drycc get events --sort-by=.lastTimestamp > "$dir/events.txt" 2>&1
+    kubectl -n drycc logs deployment/drycc-controller-api --tail=300 > "$dir/api.log" 2>&1
+    for queue in low middle high; do
+      kubectl -n drycc logs deployment/drycc-controller-celery \
+        -c "drycc-controller-celery-$queue" --tail=300 > "$dir/celery-$queue.log" 2>&1
+    done
+    kubectl get mutatingwebhookconfiguration -o yaml > "$dir/webhooks.yaml" 2>&1
+    kubectl get gateway,httproute,listenerset -A -o yaml > "$dir/networking.yaml" 2>&1
+    kubectl get pv,pvc,secret -A -o yaml > "$dir/storage.yaml" 2>&1
+    tail -20 "$dir/all.txt" >&2
+    tail -20 "$dir/api.log" >&2
   fi
 }
 

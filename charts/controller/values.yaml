@@ -64,12 +64,11 @@ victoriametricsUrl: ""
 workflowManagerUrl: ""
 workflowManagerAccessKey: ""
 workflowManagerSecretKey: ""
-# Usage outbox recovery CronJob configuration
-usageOutbox:
-  schedule: "*/5 * * * *"
+# Quarter-hour CronJob shared by Usage recovery and replica synchronization
+quarter:
+  schedule: "*/15 * * * *"
 # Kubernetes replica to App.structure synchronization
 appReplicaSync:
-  schedule: "7,22,37,52 * * * *"
   batchSize: 500
 # Prefix for the imagepull secret created when using private registry
 registrySecretPrefix: "private-registry"

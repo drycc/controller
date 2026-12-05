@@ -24,7 +24,9 @@ DEV_REGISTRY=${DEV_REGISTRY:-registry.drycc.cc}
 CODENAME=${CODENAME:-trixie}
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 VERSION=${VERSION:-git-$(git -C "$REPO_ROOT" rev-parse --short HEAD 2> /dev/null || echo local)}
+BACKEND=${BACKEND:-mountpoint}
 export DEV_REGISTRY CODENAME VERSION
+export E2E_OSS_BACKEND="$BACKEND"
 
 if [ "${E2E_REUSE:-0}" = "1" ]; then
   CLUSTER=${CLUSTER:-drycc-controller-e2e-dev}
@@ -51,6 +53,11 @@ scenario_install() {
   kubectl get mutatingwebhookconfiguration drycc-controller-mutate \
     -o jsonpath='{.webhooks[0].clientConfig.caBundle}' | grep -q .
   kubectl -n drycc exec deployment/drycc-controller-api -- curl -fsS localhost:8000/healthz
+  kubectl -n drycc exec deployment/drycc-controller-api -- curl -fsS localhost:8000/readiness
+  [ "$(kubectl -n drycc get cronjob -o name | wc -l)" -ge 2 ]
+  kubectl -n drycc get serviceaccount drycc-controller > /dev/null
+  kubectl get clusterrole drycc:drycc-controller > /dev/null
+  kubectl get clusterrolebinding drycc:drycc-controller > /dev/null
 }
 scenario_auth() {
   python3 "$SCRIPT_DIR/e2e_client.py" auth
@@ -134,6 +141,9 @@ main() {
   if selected_scenarios | grep -qx volumes-oss; then
     install_storage
     create_storage_bucket
+  fi
+  if selected_scenarios | grep -qx volumes-nfs; then
+    install_nfs_fixture
   fi
   prepare_test_access
 

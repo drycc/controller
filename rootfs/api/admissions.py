@@ -79,8 +79,15 @@ class DeploymentsScaleHandler(BaseHandler):
 
     def handle(self, request: Request) -> bool:
         app_id = request["object"]["metadata"]["namespace"]
+        status = request["object"].get("status") or {}
+        selector = status.get("selector")
+        if not selector:
+            old_status = request.get("oldObject", {}).get("status") or {}
+            selector = old_status.get("selector")
+        if not selector:
+            return True
         ptype = None
-        for item in request["object"]["status"]["selector"].split(","):
+        for item in selector.split(","):
             key, value = item.split("=")
             if key == "type":
                 ptype = value

@@ -1,7 +1,7 @@
 # Controller Component E2E Design
 
 **Date:** 2026-12-05
-**Status:** Proposed
+**Status:** Implemented
 
 ## 1. Purpose
 
