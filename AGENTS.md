@@ -775,9 +775,9 @@ logger = logging.getLogger(__name__)
   set from the Config active at that hour, and never converts a missing metric into
   zero. Apps without a Config at the target hour predate their first deployment
   and are skipped.
-- `load_db_state_to_k8s.save_apps()` preserves the App `updated` marker around its
-  provisioning save so the conservative attribution guard does not permanently
-  skip the previous hour during later lookback retries.
+- `load_db_state_to_k8s` reconciles through `App.reconcile_to_k8s()` without saving App or
+  changing its `updated` marker, so daily recovery does not affect historical Usage
+  attribution or block later lookback retries.
 - Missing hourly identities are skipped. The latest complete hour is observed even
   when its identity exists so a changed maximum is logged as an immutable conflict;
   never rewrite the old payload.
@@ -802,9 +802,13 @@ logger = logging.getLogger(__name__)
   transient `DatabaseError` is logged without denying admission, and the
   observational mutate webhook uses `failurePolicy: Ignore` with
   `sideEffects: NoneOnDryRun`.
-- `load_db_state_to_k8s` remains the DB-to-K8s backstop and owns managed HPA repair
-  through `App.sync_autoscale()`. It raises `CommandError` when any deployment or
-  autoscale repair fails. `sync_app_replicas` must not take over HPA creation.
+- `load_db_state_to_k8s` remains the DB-to-K8s backstop and calls only
+  `App.reconcile_to_k8s()` for each active App loaded with `.using('default')`. The aggregate
+  re-reads archive state, then explicitly reconciles infrastructure, Volumes, Services,
+  networking, current certificate Secrets, missing positive-replica Deployments, and managed
+  HPAs. It never saves App or creates missing default database rows. Stage failures are
+  best-effort and aggregated per App; any failure produces a final `CommandError` after later
+  Apps are attempted. `sync_app_replicas` must not take over HPA creation.
 
 ## Dependencies
 
@@ -849,11 +853,12 @@ logger = logging.getLogger(__name__)
   keep read-your-writes consistency despite replica lag.
 - Chart wiring: `controller.envs` injects `DRYCC_DATABASE_REPLICA_URL` when
   `databaseReplicaUrl` is set. Only `controller-job.envs` additionally injects
-  `DRYCC_DATABASE_ROUTERS=api.routers.DefaultReplicaRouter`, so the hourly/daily
-  CronJobs (full-table usage scans, `load_db_state_to_k8s`) read from the replica
-  while API, Celery, metric, and mutate workloads always use the primary.
-  `sync_app_replicas` uses the job environment but explicitly reads and writes the
-  primary because a stale replica would overwrite the replica mirror.
+  `DRYCC_DATABASE_ROUTERS=api.routers.DefaultReplicaRouter`, so CronJob full-table scans can
+  read from the replica while API, Celery, metric, and mutate workloads always use the
+  primary. The daily `load_db_state_to_k8s` container prefixes its Python command with
+  `DRYCC_DATABASE_ROUTERS=''`, keeping all related recovery queries on the primary.
+  `sync_app_replicas` uses the job environment but explicitly reads and writes the primary
+  because a stale replica would overwrite the replica mirror.
 - The specialized env helpers (`controller-job.envs`, `controller-api.envs`,
   `controller-metric.envs`, `controller-mutate.envs`) already include
   `controller.envs`. Reference only the specialized helper — including both emits a

@@ -19,7 +19,6 @@ from api.models.gateway import Gateway, Route
 from api.models.release import Release
 from api.models.service import Service
 from api.models.tls import TLS
-from api.management.commands.load_db_state_to_k8s import Command
 from api.validators import validate_json
 from api.tests import TEST_ROOT, DryccTransactionTestCase
 from api.serializers.schemas.rules import SCHEMA as RULES_SCHEMA
@@ -509,7 +508,7 @@ class GatewayTest(BaseGatewayTest):
         self.assertEqual({ref['name'] for ref in parent_refs}, {
             'bing-gateway-1', 'bing-gateway-2'})
 
-        Command().save_apps()
+        App.objects.get(id=app_id).reconcile_to_k8s()
 
         issuer = app.scheduler.issuer.get(app_id, app_id).json()
         parent_refs = issuer['spec']['acme']['solvers'][0][

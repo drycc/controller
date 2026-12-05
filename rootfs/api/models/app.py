@@ -58,7 +58,9 @@ from .release import Release
 from .tls import TLS
 from .appsettings import AppSettings
 from .volume import Volume
-from .base import UuidAuditedModel, PTYPE_WEB, PTYPE_RUN, DEFAULT_HTTP_PORT
+from .base import (
+    DEFAULT_HTTP_PORT, K8sReconcileMixin, PTYPE_RUN, PTYPE_WEB, UuidAuditedModel,
+)
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
@@ -1501,6 +1503,53 @@ class UsageMixin(AppBaseMixin):
 class StateMixin(AppBaseMixin):
     """Mixin for state synchronization operations."""
 
+    def reconcile_to_k8s(self) -> None:
+        """Reconcile owned Kubernetes state without maintenance model saves."""
+        self.refresh_from_db(fields=['archived'])
+        if self.archived:
+            return
+
+        # Missing initialization rows are invariant failures, not recovery work.
+        self.config_set.latest()
+        self.release_set.latest()
+        self.appsettings_set.latest()
+        self.tls_set.latest()
+
+        operations = [('infrastructure', self._ensure_infrastructure_to_k8s)]
+        operations.extend(
+            ('volume', volume.reconcile_to_k8s) for volume in self.volume_set.all())
+        operations.extend(
+            ('service', service.reconcile_to_k8s) for service in self.service_set.all())
+        operations.append(('networking', functools.partial(
+            self.refresh_networking,
+            issuer=True,
+            certificate=True,
+            gateways=True,
+            routes=True,
+            prune_routes=True,
+        )))
+        operations.extend(
+            ('certificate', certificate.reconcile_to_k8s)
+            for certificate in self.certificate_set.all())
+        operations.extend([
+            ('deployment', self.state_to_k8s),
+            ('autoscale', self.sync_autoscale),
+        ])
+
+        error = None
+        for stage, operation in operations:
+            try:
+                operation()
+            except Exception as exc:
+                if stage == 'deployment' and isinstance(exc, AlreadyExists):
+                    logger.debug('App %s has a Deployment in progress; skipping repair', self.id)
+                    continue
+                logger.exception('App reconciliation failed app=%s stage=%s', self.id, stage)
+                if error is None:
+                    error = exc
+        if error is not None:
+            raise error
+
     def state_to_k8s(self):
         """Sync app state to Kubernetes."""
         self.refresh_from_db(fields=['archived'])
@@ -1515,16 +1564,19 @@ class StateMixin(AppBaseMixin):
             response = self.scheduler.deployment.get(
                 self.id, self.get_deploy_name(ptype), ignore_exception=True
             )
-            if response.status_code == 404 and scale > 0:
-                ptypes.add(ptype)
+            if response.status_code == 404:
+                if scale > 0:
+                    ptypes.add(ptype)
             elif response.status_code != 200:
                 data = response.json()
-                self.log(
-                    "get deployment status_code {}, message: {}".format(
-                        response.status_code, data.get("message", "")
-                    ),
-                    logging.ERROR,
+                message = "get Deployment {} for App {} returned {}: {}".format(
+                    self.get_deploy_name(ptype),
+                    self.id,
+                    response.status_code,
+                    data.get("message", ""),
                 )
+                self.log(message, logging.ERROR)
+                raise ServiceUnavailable(message)
         if len(ptypes) == 0:
             self.log("the cluster status is the latest, skipping deployment...")
             return
@@ -1542,6 +1594,7 @@ class App(
     AutoscaleMixin,
     UsageMixin,
     StateMixin,
+    K8sReconcileMixin,
     UuidAuditedModel,
 ):
     """

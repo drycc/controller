@@ -22,6 +22,7 @@ from api.management.commands.upload_app_usage import Command as UploadAppUsageCo
 from api.models.app import App
 from api.models.config import Config
 from api.models.gateway import Gateway
+from api.models.release import Release
 from api.models.usage import UsageOutbox
 from api.models.volume import Volume
 from api.tests import adapter, DryccTestCase
@@ -691,18 +692,19 @@ class AppReplicaUsageCommandTest(DryccTestCase):
         log_error.assert_called()
         self.assertIn('conflict', log_error.call_args.args[0].lower())
 
-    def test_daily_save_apps_does_not_block_previous_hour(self, mock_requests):
-        self.prepare_app({'web': 1}, {'web': 'standard-web'})
+    def test_daily_reconcile_does_not_block_previous_hour(self, mock_requests):
+        config = self.prepare_app({'web': 1}, {'web': 'standard-web'})
+        Release.objects.create(app=self.app, config=config, build=None, version=1)
         app = App.objects.get(pk=self.app.pk)
         updated = app.updated
 
-        def bump(instance, *args, **kwargs):
-            instance.updated = updated + timedelta(seconds=1)
-            App.objects.filter(pk=instance.pk).update(updated=instance.updated)
+        with mock.patch.object(
+                App, 'save', autospec=True,
+                side_effect=AssertionError('daily reconciliation saved App')):
+            LoadDbStateCommand().handle()
 
-        with mock.patch.object(App, 'save', autospec=True, side_effect=bump):
-            LoadDbStateCommand()._save_app(app)
-
+        app.refresh_from_db()
+        self.assertEqual(app.updated, updated)
         self.call_upload([self.metric('web', 2)])
 
         self.assertEqual(UsageOutbox.objects.get().payload['usage'], 2)

@@ -60,7 +60,7 @@ spec:
             args:
               - /bin/bash
               - -c
-              - python /workspace/manage.py load_db_state_to_k8s
+              - DRYCC_DATABASE_ROUTERS='' python /workspace/manage.py load_db_state_to_k8s
             {{- end }}
             {{- include "controller-job.envs" . | indent 12 }}
             volumeMounts:
