@@ -51,6 +51,9 @@ client/_scripts/ci/bintray-ci.json
 # opencode omagents
 .omagents/
 
+# superpowers scratch workspaces
+.superpowers/
+
 # helm dependency build artifacts
 charts/*/Chart.lock
 charts/*/charts/
