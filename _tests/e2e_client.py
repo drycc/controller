@@ -675,17 +675,28 @@ def reconcile():
     api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
     app = prepare_deployed_app(api, "e2e-reconcile")
 
+    # Patch the main resource to bypass the scale-subresource admission mirror.
     # No HPA exists yet, so nothing else can correct this direct scale operation.
-    run_kubectl("scale", "deployment", f"{app}-web", "-n", app, "--replicas=2")
-    wait_app_structure(api, app, "web", 2, timeout=120)
-    updated = api.get(f"/v2/apps/{app}")["updated"]
+    set_quarter_cron_suspended(True)
+    try:
+        run_kubectl(
+            "-n", app, "patch", "deployment", f"{app}-web",
+            "--type=merge", "-p", '{"spec":{"replicas":2}}')
+        updated = api.get(f"/v2/apps/{app}")["updated"]
 
-    def run_daily_reconcile():
-        run_manage_command("load_db_state_to_k8s")
-        assert api.get(f"/v2/apps/{app}")["updated"] == updated
+        def run_daily_reconcile():
+            run_manage_command("load_db_state_to_k8s")
+            assert api.get(f"/v2/apps/{app}")["updated"] == updated
 
-    run_daily_reconcile()
-    assert deployment_replicas(app, "web") == 2
+        assert deployment_replicas(app, "web") == 2
+        assert api.get(f"/v2/apps/{app}")["structure"]["web"] == 1
+        run_daily_reconcile()
+        assert deployment_replicas(app, "web") == 2
+
+        run_manage_command("sync_app_replicas")
+        wait_app_structure(api, app, "web", 2, timeout=180)
+    finally:
+        set_quarter_cron_suspended(False)
 
     run_kubectl("-n", app, "delete", "deployment", f"{app}-web")
     run_daily_reconcile()
