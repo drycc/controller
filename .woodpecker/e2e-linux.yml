@@ -1,4 +1,6 @@
 # Controller E2E: kind cluster, real Kubernetes, real PostgreSQL/Valkey.
+# Requires a nested-kind-capable exec agent (>=4 vCPU / 8 GiB; 8 vCPU / 16 GiB
+# for extended) and should not share an agent with build-linux/chart.
 labels:
   type: exec
   platform: linux/amd64

@@ -449,6 +449,11 @@ def admission():
     create_run_job(app, "e2e-run", seconds=5)
     wait_app_structure(api, app, "run", 1, timeout=120)
     wait_app_structure(api, app, "run", 0, timeout=120)
+    run_kubectl(
+        "scale", "deployment", f"{app}-web", "-n", app,
+        "--replicas=4", "--dry-run=server")
+    time.sleep(2)
+    assert api.get(f"/v2/apps/{app}")["structure"]["web"] == 3
     delete_if_exists(api, app)
 
 
@@ -610,7 +615,7 @@ def wait_stub_usage(app_id, timeout):
     return wait_until(lambda: usage_count(app_id) > 0, timeout)
 
 
-def set_usage_cron_suspended(suspended):
+def set_quarter_cron_suspended(suspended):
     run_kubectl(
         "-n", "drycc", "patch", "cronjob", "drycc-controller-cronjob-quarter",
         "--type=merge", "-p", json.dumps({"spec": {"suspend": suspended}}))
@@ -623,7 +628,7 @@ def usage_outbox():
     ensure_workspace(api, workspace)
     delete_if_exists(api, "e2e-usage")
     try:
-        set_usage_cron_suspended(True)
+        set_quarter_cron_suspended(True)
         app = create_app(api, "e2e-usage", workspace)
         api.post(f"/v2/apps/e2e-usage/volumes", {
             "name": "usage-vol", "type": "nfs", "size": "1G",
@@ -639,7 +644,7 @@ def usage_outbox():
         run_manage_command("upload_pending_usage")
         assert usage_count(app["uuid"]) == after
     finally:
-        set_usage_cron_suspended(False)
+        set_quarter_cron_suspended(False)
         delete_if_exists(api, "e2e-usage")
 
 
@@ -647,6 +652,12 @@ def usage_outbox():
 def reconcile():
     api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
     app = prepare_deployed_app(api, "e2e-reconcile")
+    api.post(f"/v2/apps/{app}/settings", {
+        "autoscale": {"web": {"min": 1, "max": 3, "cpu_percent": 50}}})
+    wait_hpa(app, "web", 1, 3, timeout=120)
+    run_kubectl("-n", app, "delete", "hpa", f"{app}-web")
+    run_manage_command("load_db_state_to_k8s")
+    wait_hpa(app, "web", 1, 3, timeout=180)
     run_kubectl("-n", app, "delete", "deployment", f"{app}-web")
     run_manage_command("load_db_state_to_k8s")
     wait_deployment_replicas(app, "web", 1, timeout=180)
@@ -664,6 +675,24 @@ def assert_resource_absent(kind, name, namespace):
     output = run_kubectl(
         "get", kind, name, "-n", namespace, "--ignore-not-found", "-o", "name")
     assert output == "", output
+
+
+@scenario("sync-replicas")
+def sync_replicas():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    app = prepare_deployed_app(api, "e2e-sync")
+    try:
+        set_quarter_cron_suspended(True)
+        run_kubectl(
+            "-n", app, "patch", "deployment", f"{app}-web",
+            "--type=merge", "-p", '{"spec":{"replicas":4}}')
+        run_manage_command("sync_app_replicas")
+        wait_app_structure(api, app, "web", 4, timeout=180)
+        deployment = kubectl_json("deployment", f"{app}-web", app)
+        assert deployment["spec"]["replicas"] == 4
+    finally:
+        set_quarter_cron_suspended(False)
+        delete_if_exists(api, app)
 
 
 def main():

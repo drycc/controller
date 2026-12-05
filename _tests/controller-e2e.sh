@@ -43,7 +43,7 @@ if ! command -v docker > /dev/null 2>&1 && command -v podman > /dev/null 2>&1; t
 fi
 
 CORE_SCENARIOS=(install auth app-lifecycle deploy-scale admission archive resource-quota)
-EXTENDED_SCENARIOS=(networking volumes-nfs volumes-oss usage-outbox reconcile)
+EXTENDED_SCENARIOS=(networking volumes-nfs volumes-oss usage-outbox reconcile sync-replicas)
 
 scenario_install() {
   kubectl -n drycc rollout status deployment/drycc-controller-api --timeout=300s
@@ -101,6 +101,10 @@ scenario_reconcile() {
   python3 "$SCRIPT_DIR/e2e_client.py" reconcile
 }
 
+scenario_sync_replicas() {
+  python3 "$SCRIPT_DIR/e2e_client.py" sync-replicas
+}
+
 selected_scenarios() {
   local all=("${CORE_SCENARIOS[@]}")
   if [ "$PROFILE" = "extended" ]; then
@@ -134,6 +138,7 @@ main() {
   fi
 
   trap cleanup EXIT
+  trap 'dump_diagnostics' ERR
   local scenario
   while IFS= read -r scenario; do
     if ! declare -F "scenario_${scenario//-/_}" > /dev/null; then

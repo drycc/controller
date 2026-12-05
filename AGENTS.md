@@ -35,6 +35,11 @@ controller/
     manage.py               # Django management script
     requirements.txt        # Python dependencies
     setup.cfg               # flake8 config
+  _tests/                   # Controller E2E suite (kind + real K8s)
+    controller-e2e.sh       # orchestrator, scenarios, install, cleanup
+    e2e_lib.sh              # cluster/fixtures/diagnostics helpers
+    e2e_client.py           # REST/K8s assertions, Python stdlib only
+    README.md               # profiles, env vars, known limitations
   Makefile                  # Build/test commands
 ```
 
@@ -659,10 +664,35 @@ cd rootfs
 
 **Makefile targets:** (run inside podman container with test image)
 ```bash
-make test          # style + unit + functional
+make test          # style + unit
 make test-style    # flake8 + shellcheck
 make test-unit     # Django unit tests
+make test-e2e      # core E2E profile (PR gate)
+make test-e2e-extended  # full E2E profile
 ```
+
+### New Feature Coverage (required)
+
+Every new Controller feature must ship with tests at the layer it changes:
+
+- **Unit tests are mandatory** for new model fields or methods, scheduler
+  operations, admission handlers, Celery tasks, management commands, and
+  chart-rendered behavior. Add them to `api/tests` or `scheduler/tests`.
+- **E2E is mandatory** when the feature changes real Kubernetes behavior,
+  admission, chart wiring, Celery/CronJob execution, volumes/CSI, usage
+  delivery, networking, archive, or reconciliation. Add a scenario function in
+  `_tests/controller-e2e.sh` and its assertions in `_tests/e2e_client.py`, then
+  wire it into `CORE_SCENARIOS` or `EXTENDED_SCENARIOS`.
+- **New CronJob work** must be asserted by the `install` scenario (CronJob
+  name, containers, and schedule) and, when it mutates state, by a dedicated
+  scenario. Existing examples: `usage-outbox` (outbox delivery) and
+  `sync-replicas` (Kubernetes replica mirror).
+- **New webhook or HPA work** must be covered by `admission` (callable
+  webhook, dry-run no-write, structure mirror) and `reconcile` (managed HPA
+  repair), not only unit tests.
+- Update `_tests/README.md` with the scenario and any new environment
+  variables. The full extended profile (`make test-e2e-extended`) must pass
+  before claiming a feature complete.
 
 ## Vibe Coding Rules
 

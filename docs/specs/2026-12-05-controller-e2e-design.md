@@ -199,7 +199,9 @@ because `ManagerAPI` needs a client-credentials token.
    - Create kind, load images, install CRDs, dependencies, and the Controller chart.
    - Wait for the upgrade Job, API, Celery, metric, and mutate Deployments.
    - Assert `/healthz`, `/readiness`, the `MutatingWebhookConfiguration` with a non-empty
-     CA bundle, the cronjobs, and the ServiceAccount/RBAC bindings.
+     CA bundle, `failurePolicy: Ignore`, `sideEffects: NoneOnDryRun`, the cronjobs
+     (including the quarter job and its `sync_app_replicas` container), and the
+     ServiceAccount/RBAC bindings.
 2. `auth`
    - Seed identity, then assert authenticated and unauthenticated behavior.
 3. `app-lifecycle`
@@ -218,6 +220,7 @@ because `ManagerAPI` needs a client-credentials token.
      back to `App.structure` through the API.
    - Create/complete a labelled Job and assert the webhook updates `App.structure` for the
      Job's `type` label.
+   - Run a server-side dry-run scale and assert `App.structure` is not written.
 6. `archive`
    - Archive: workloads scale to zero and HPAs are disabled.
    - Assert every archived-App API request is rejected except unarchive.
@@ -252,9 +255,16 @@ because `ManagerAPI` needs a client-credentials token.
       payload.
     - Run `upload_pending_usage` twice and assert idempotent delivery.
 12. `reconcile`
+    - Configure autoscale, delete the managed HPA, run `load_db_state_to_k8s`, and assert
+      the HPA is repaired.
     - Delete a managed Deployment/Route, run `load_db_state_to_k8s`, and assert it is
       recreated.
     - Archive an App, run the same command, and assert its workloads are not recreated.
+13. `sync-replicas`
+    - Change `Deployment.spec.replicas` without the scale subresource, run
+      `sync_app_replicas`, and assert `App.structure` mirrors the new value.
+    - Suspend the quarter CronJob for the scenario so the command, not the schedule,
+      is what changes state.
 
 ### 8.6 Assertion rules
 

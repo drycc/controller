@@ -71,6 +71,7 @@ setup_kind() {
     return
   fi
   log "create kind cluster $CLUSTER"
+  log "runner: cpus=$(nproc 2>/dev/null || echo unknown) mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo unknown)"
   local config="$E2E_TMP/kind-$CLUSTER.yaml"
   cat > "$config" << EOF
 kind: Cluster
@@ -85,7 +86,8 @@ EOF
     containerPath: /dev/fuse
 EOF
   fi
-  kind create cluster --name "$CLUSTER" --config "$config" --kubeconfig "$KUBECONFIG"
+  kind create cluster --name "$CLUSTER" --config "$config" --kubeconfig "$KUBECONFIG" \
+    || fail "kind cluster creation failed; check the exec runner CPU/memory/disk"
   kubectl wait --for=condition=Ready nodes --all --timeout=180s
 }
 

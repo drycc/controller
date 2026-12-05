@@ -49,13 +49,25 @@ CI runs `e2e-smoke` (core) on pull requests, pushes, tags, and cron, and
 pool as storage's `csi-e2e.sh`; the pool must provide podman, kind, kubectl,
 helm, and `/dev/fuse`. The script installs kind if it is missing.
 
+### Runner requirements
+
+Nested kind is CPU and disk-I/O sensitive. Do not run the e2e pipeline on the
+same agent as `build-linux`/`chart`.
+
+- Minimum: 4 vCPU, 8 GiB RAM, 20 GiB free SSD.
+- Recommended for extended: 8 vCPU, 16 GiB RAM.
+- A dedicated e2e agent (its own Woodpecker label) is preferable to sharing
+  with image builds.
+- The script logs `cpus=` and `mem_kb=` before creating kind; attach that line
+  to resource-related failures.
+
 ## Scenarios
 
 Core: `install`, `auth`, `app-lifecycle`, `deploy-scale`, `admission`,
 `archive`, `resource-quota`.
 
 Extended: `networking`, `volumes-nfs`, `volumes-oss`, `usage-outbox`,
-`reconcile`.
+`reconcile`, `sync-replicas`.
 
 ## Environment
 
