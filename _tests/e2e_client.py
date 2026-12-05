@@ -258,6 +258,31 @@ def wait_listener_hostname(app, hostname, timeout):
     return wait_until(attached, timeout)
 
 
+def find_pv_for_claim(app, volume):
+    for persistent_volume in kubectl_json("pv").get("items", []):
+        claim = persistent_volume.get("spec", {}).get("claimRef", {})
+        if claim.get("namespace") == app and claim.get("name") == volume:
+            return persistent_volume
+    raise AssertionError(f"no PV claims {app}/{volume}")
+
+
+def wait_deployment_mount(app, ptype, volume, timeout):
+    def mounted():
+        deployment = kubectl_json("deployment", f"{app}-{ptype}", app)
+        spec = deployment.get("spec", {}).get("template", {}).get("spec", {})
+        volumes = {item.get("name"): item for item in spec.get("volumes", [])}
+        claim = volumes.get(volume, {}).get("persistentVolumeClaim", {})
+        if claim.get("claimName") != volume:
+            return None
+        for container in spec.get("containers", []):
+            for mount in container.get("volumeMounts", []):
+                if mount.get("name") == volume:
+                    return mount
+        return None
+
+    return wait_until(mounted, timeout)
+
+
 def create_run_job(app, name, seconds=5):
     manifest = {
         "apiVersion": "batch/v1",
@@ -439,6 +464,21 @@ def networking():
     kubectl_json("listenerset", f"{app}-http-80", app)
     kubectl_json("issuer", app, app)
     kubectl_json("certificate", f"{app}-auto-tls", app)
+
+
+@scenario("volumes-nfs")
+def volumes_nfs():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    app = prepare_deployed_app(api, "e2e-nfs")
+    api.post(f"/v2/apps/{app}/volumes", {
+        "name": "data", "type": "nfs", "size": "1G",
+        "parameters": {"nfs": {
+            "server": "nfs-server.drycc.svc", "path": "/nfsshare"}},
+    })
+    find_pv_for_claim(app, "data")
+    kubectl_json("persistentvolumeclaim", "data", app)
+    api.patch(f"/v2/apps/{app}/volumes/data/path", {"path": {"web": "/data"}})
+    wait_deployment_mount(app, "web", "data", timeout=180)
 
 
 def main():

@@ -90,6 +90,7 @@ preload_images() {
     "docker.io/library/postgres:17-alpine"
     "docker.io/valkey/valkey:8-alpine"
     "docker.io/library/busybox:1.37"
+    "docker.io/itsthenetwork/nfs-server-alpine:12"
   )
   local image archive
   for image in "${images[@]}"; do
@@ -152,6 +153,7 @@ install_deps() {
   kubectl -n drycc rollout status deployment/postgres --timeout=180s
   kubectl -n drycc rollout status deployment/valkey --timeout=180s
   kubectl -n drycc rollout status deployment/quickwit-stub --timeout=120s
+  kubectl -n drycc rollout status deployment/nfs-server --timeout=120s
 }
 
 install_controller() {

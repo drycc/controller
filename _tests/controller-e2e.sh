@@ -73,7 +73,9 @@ scenario_resource_quota() {
 scenario_networking() {
   python3 "$SCRIPT_DIR/e2e_client.py" networking
 }
-scenario_volumes_nfs() { :; }
+scenario_volumes_nfs() {
+  python3 "$SCRIPT_DIR/e2e_client.py" volumes-nfs
+}
 scenario_volumes_oss() { :; }
 scenario_usage_outbox() { :; }
 scenario_reconcile() { :; }
