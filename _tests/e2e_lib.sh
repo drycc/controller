@@ -133,6 +133,12 @@ install_deps() {
 install_controller() {
   log "install Controller chart $VERSION"
   helm dependency build "$REPO_ROOT/charts/controller" > /dev/null
+  # The upgrade Job's Pod template embeds imageTag and is immutable; delete it
+  # before a rerun with a new tag or values so Helm can recreate it.
+  if helm status drycc-controller --namespace drycc > /dev/null 2>&1; then
+    kubectl -n drycc delete job drycc-controller-job-upgrade \
+      --ignore-not-found --wait=true > /dev/null
+  fi
   helm upgrade --install drycc-controller "$REPO_ROOT/charts/controller" \
     --namespace drycc --create-namespace \
     --set imageRegistry="$DEV_REGISTRY" --set imageOrg=drycc \
