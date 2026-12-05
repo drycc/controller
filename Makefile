@@ -8,7 +8,7 @@ PLATFORM ?= linux/amd64,linux/arm64
 include versioning.mk
 
 SHELLCHECK_PREFIX := podman run -v ${CURDIR}:/workdir -w /workdir ${DEV_REGISTRY}/drycc/go-dev shellcheck
-SHELL_SCRIPTS = $(wildcard rootfs/bin/*) $(shell find "rootfs" -name '*.sh') $(wildcard _scripts/*.sh)
+SHELL_SCRIPTS = $(wildcard rootfs/bin/*) $(shell find "rootfs" -name '*.sh') $(wildcard _scripts/*.sh) $(wildcard _tests/*.sh)
 
 # Test processes used in quick unit testing
 TEST_PROCS ?= 4

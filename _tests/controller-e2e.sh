@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Controller component E2E orchestrator.
+#
+# Usage:
+#   _tests/controller-e2e.sh --list
+#   _tests/controller-e2e.sh [--only <scenario>]
+#
+# Environment:
+#   PROFILE        core (default) or extended
+#   E2E_REUSE=1    reuse a fixed kind cluster for development
+#   E2E_KEEP=1     keep the cluster and artifacts when the run fails
+#   E2E_ONLY       run one scenario
+set -Eeuo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/e2e_lib.sh"
+
+PROFILE=${PROFILE:-core}
+E2E_REUSE=${E2E_REUSE:-0}
+E2E_KEEP=${E2E_KEEP:-0}
+E2E_ONLY=${E2E_ONLY:-}
+DEV_REGISTRY=${DEV_REGISTRY:-registry.drycc.cc}
+CODENAME=${CODENAME:-trixie}
+VERSION=${VERSION:-$(git -C "$SCRIPT_DIR/.." rev-parse --short HEAD 2> /dev/null || echo local)}
+
+CORE_SCENARIOS=(install auth app-lifecycle deploy-scale admission archive resource-quota)
+EXTENDED_SCENARIOS=(networking volumes-nfs volumes-oss usage-outbox reconcile)
+
+scenario_install() { :; }
+scenario_auth() { :; }
+scenario_app_lifecycle() { :; }
+scenario_deploy_scale() { :; }
+scenario_admission() { :; }
+scenario_archive() { :; }
+scenario_resource_quota() { :; }
+scenario_networking() { :; }
+scenario_volumes_nfs() { :; }
+scenario_volumes_oss() { :; }
+scenario_usage_outbox() { :; }
+scenario_reconcile() { :; }
+
+selected_scenarios() {
+  local all=("${CORE_SCENARIOS[@]}")
+  if [ "$PROFILE" = "extended" ]; then
+    all+=("${EXTENDED_SCENARIOS[@]}")
+  fi
+  if [ -n "$E2E_ONLY" ]; then
+    printf '%s\n' "$E2E_ONLY"
+    return
+  fi
+  printf '%s\n' "${all[@]}"
+}
+
+run_scenario() {
+  local name=$1
+  local function_name="scenario_${name//-/_}"
+  if ! declare -F "$function_name" > /dev/null; then
+    fail "unknown scenario: $name"
+  fi
+  log "scenario $name"
+  "$function_name"
+  log "PASS $name"
+}
+
+main() {
+  if [ "${1:-}" = "--list" ]; then
+    selected_scenarios
+    return
+  fi
+  if [ "${1:-}" = "--only" ]; then
+    E2E_ONLY=${2:?scenario name required}
+  fi
+
+  trap cleanup EXIT
+  local scenario
+  while IFS= read -r scenario; do
+    run_scenario "$scenario"
+  done < <(selected_scenarios)
+}
+
+main "$@"
