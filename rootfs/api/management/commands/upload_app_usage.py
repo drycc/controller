@@ -1,47 +1,223 @@
 import logging
 import random
-import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
 
+from asgiref.sync import async_to_sync
 from django.conf import settings
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
+from api import monitor
+from api.exceptions import DryccException
 from api.models.app import App
+from api.models.base import PTYPE_RUN
+from api.models.config import Config
+from api.models.usage import UsageOutbox
 from api.usage import enqueue_usage
 
 logger = logging.getLogger(__name__)
 
+HOUR = 3600
+
 
 class Command(BaseCommand):
     """Enroll hourly App limits Usage in the durable outbox."""
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            '--lookback-hours', type=int,
+            help='Number of complete hours to scan for missing replica Usage.')
+        parser.add_argument(
+            '--start', type=int,
+            help='First complete-hour Unix timestamp to backfill.')
+        parser.add_argument(
+            '--end', type=int,
+            help='Exclusive complete-hour Unix timestamp to backfill.')
 
     def handle(self, *args, **options):
         manager_url = settings.WORKFLOW_MANAGER_URL
         if not manager_url or not manager_url.strip():
             return
 
+        hours, current_hour = self._hour_range(options)
+        failed = self._process_replica_hours(hours)
+        if self._enqueue_run_usage(current_hour):
+            failed = True
+
+        if failed:
+            raise CommandError('App Usage enrollment completed with errors')
+        self.stdout.write('done')
+
+    def _hour_range(self, options):
         now = timezone.now()
-        start_time, timestamp, task_id = now, int(now.timestamp()), uuid.uuid4().hex
-        timestamp -= timestamp % 3600
-        logger.info(f"pushing {task_id} resources to workflow_manager when {now}")
-        batch = []
-        for app in App.objects.all():
-            for event in app.to_usage(timestamp):
-                batch.append(event)
-                if len(batch) >= 1000:
-                    logger.info(f"bulk enrolled: {len(batch)}")
-                    enqueue_usage(
-                        batch,
-                        available_at=start_time + timedelta(
-                            seconds=random.randint(1, 3600)),
-                    )
-                    batch = []
-        if batch:
-            logger.info(f"bulk enrolled: {len(batch)}")
+        current_hour = int(now.timestamp()) // HOUR * HOUR
+        start, end = options.get('start'), options.get('end')
+        if (start is None) != (end is None):
+            raise CommandError('--start and --end must be supplied together')
+        if start is not None:
+            if start % HOUR or end % HOUR:
+                raise CommandError('--start and --end must be whole UTC hours')
+            if start >= end or end > current_hour:
+                raise CommandError('--start/--end must describe complete hours')
+            return range(start, end, HOUR), current_hour
+
+        lookback = options.get('lookback_hours')
+        if lookback is None:
+            lookback = settings.DRYCC_APP_USAGE_LOOKBACK_HOURS
+        if lookback < 1:
+            raise CommandError('--lookback-hours must be at least 1')
+        return range(current_hour - lookback * HOUR, current_hour, HOUR), current_hour
+
+    def _process_replica_hours(self, hours):
+        apps = list(App.objects.using('default').all())
+        if not apps:
+            return False
+
+        failed = False
+        for hour in hours:
+            try:
+                if self._process_replica_hour(hour, apps):
+                    failed = True
+            except Exception:
+                logger.exception('App replica Usage failed for hour %s', hour)
+                failed = True
+        return failed
+
+    def _process_replica_hour(self, hour, apps):
+        hour_end = datetime.fromtimestamp(hour + HOUR, tz=dt_timezone.utc)
+        candidates, failed = self._replica_candidates(hour, hour_end, apps)
+        if not candidates:
+            return failed
+
+        missing = self._missing_candidates(candidates)
+        if not missing:
+            return failed
+
+        apps_by_namespace = {
+            app.id: (app, config, ptypes)
+            for app, config, ptypes in missing.values()
+        }
+        try:
+            items = async_to_sync(monitor.query_app_replica_usage)(
+                list(apps_by_namespace), hour, hour + HOUR)
+        except Exception:
+            logger.exception('App replica metrics unavailable for hour %s', hour)
+            return True
+
+        events, events_failed = self._replica_events(
+            hour, apps_by_namespace, items)
+        if self._enqueue_events(events):
+            events_failed = True
+        return failed or events_failed
+
+    def _replica_candidates(self, hour, hour_end, apps):
+        candidates = {}
+        failed = False
+        for app in apps:
+            if app.updated > hour_end:
+                logger.warning(
+                    'Skipping app %s replica Usage for hour %s: app attribution changed',
+                    app.id, hour)
+                continue
+            ptypes = [ptype for ptype in app.structure if ptype != PTYPE_RUN]
+            if not ptypes:
+                continue
+            try:
+                config = Config.objects.using('default').filter(
+                    app=app, created__lte=hour_end).latest()
+                placeholder = app.to_usage(
+                    hour, config=config,
+                    replicas={ptype: 0 for ptype in ptypes},
+                    ptypes=set(ptypes),
+                )
+            except (Config.DoesNotExist, DryccException, ValueError):
+                logger.exception(
+                    'Cannot build app %s replica Usage for hour %s', app.id, hour)
+                failed = True
+                continue
+            for event in placeholder:
+                candidates[event['identifier']] = (
+                    app, config, event['kwargs']['ptype'])
+        return candidates, failed
+
+    @staticmethod
+    def _missing_candidates(candidates):
+        existing = set(UsageOutbox.objects.using('default').filter(
+            identifier__in=candidates).values_list('identifier', flat=True))
+        missing = {}
+        for identifier, (app, config, ptype) in candidates.items():
+            if identifier not in existing:
+                missing.setdefault(app.pk, (app, config, set()))[2].add(ptype)
+        return missing
+
+    def _replica_events(self, hour, apps_by_namespace, items):
+        observed = self._observed_replicas(items)
+        events = []
+        failed = False
+        for namespace, (app, config, ptypes) in apps_by_namespace.items():
+            for ptype in ptypes:
+                deployment = app.get_deploy_name(ptype)
+                replicas = observed.get((namespace, deployment))
+                if replicas is None:
+                    logger.error(
+                        'App replica metric missing for %s/%s in hour %s',
+                        namespace, deployment, hour)
+                    failed = True
+                    continue
+                events.extend(app.to_usage(
+                    hour, config=config,
+                    replicas={ptype: replicas}, ptypes={ptype},
+                ))
+        return events, failed
+
+    @staticmethod
+    def _observed_replicas(items):
+        observed = {}
+        for item in items:
+            try:
+                namespace = item['metric']['namespace']
+                deployment = item['metric']['deployment']
+                replicas = int(float(item['value'][1]))
+                if replicas < 0:
+                    raise ValueError('replica count must be non-negative')
+            except (KeyError, IndexError, TypeError, ValueError):
+                logger.exception('Invalid app replica metric: %r', item)
+                continue
+            key = (namespace, deployment)
+            observed[key] = max(replicas, observed.get(key, replicas))
+        return observed
+
+    def _enqueue_run_usage(self, current_hour):
+        events = []
+        for app in App.objects.using('default').all():
+            if PTYPE_RUN in app.structure:
+                events.extend(app.to_usage(current_hour, ptypes={PTYPE_RUN}))
+        return self._enqueue_events(events)
+
+    def _enqueue_events(self, events):
+        failed = False
+        for start in range(0, len(events), 1000):
+            if self._enqueue_chunk(events[start:start + 1000]):
+                failed = True
+        return failed
+
+    def _enqueue_chunk(self, events):
+        if not events:
+            return False
+        try:
             enqueue_usage(
-                batch,
-                available_at=start_time + timedelta(seconds=random.randint(1, 3600)),
+                events,
+                available_at=timezone.now() + timedelta(
+                    seconds=random.randint(1, HOUR)),
             )
-        logger.info(f"pushed {task_id} resources to workflow_manager when {timezone.now()}")
-        self.stdout.write("done")
+            return False
+        except DryccException as error:
+            if len(events) == 1:
+                logger.error(
+                    'App Usage enrollment conflict for %s: %s',
+                    events[0].get('identifier'), error)
+                return True
+            middle = len(events) // 2
+            first = self._enqueue_chunk(events[:middle])
+            second = self._enqueue_chunk(events[middle:])
+            return first or second

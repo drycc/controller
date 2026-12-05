@@ -1418,11 +1418,17 @@ class AutoscaleMixin(AppBaseMixin):
 class UsageMixin(AppBaseMixin):
     """Mixin for usage reporting."""
 
-    def to_usage(self, timestamp: float, event_key: str | None = None):
+    def to_usage(
+        self, timestamp: float, event_key: str | None = None, *,
+        config=None, replicas=None, ptypes=None,
+    ):
         """Generate usage data for billing."""
         usage = []
-        config = self.config_set.latest()
-        for ptype, scale in self.structure.items():
+        config = config or self.config_set.latest()
+        replicas = self.structure if replicas is None else replicas
+        for ptype, scale in replicas.items():
+            if ptypes is not None and ptype not in ptypes:
+                continue
             plan = config.limits.get(ptype)
             usage.append(build_usage_event(
                 app_id=str(self.uuid),

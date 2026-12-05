@@ -8,13 +8,16 @@ from unittest import mock
 import requests
 import requests_mock
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone as django_timezone
 
 from api import signals
 from api.exceptions import DryccException
+from api.management.commands.upload_app_usage import Command as UploadAppUsageCommand
 from api.models.app import App
 from api.models.config import Config
 from api.models.gateway import Gateway
@@ -447,6 +450,21 @@ class UsageProducerTest(SimpleTestCase):
             },
         ])
 
+    def test_app_usage_accepts_historical_config_and_replica_override(self):
+        config = Config(limits={'web': 'historical-web', 'worker': 'historical-worker'})
+
+        events = self.app.to_usage(
+            self.timestamp,
+            config=config,
+            replicas={'web': 8, 'worker': 3},
+            ptypes={'web'},
+        )
+
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['name'], 'historical-web')
+        self.assertEqual(events[0]['usage'], 8)
+        self.assertEqual(events[0]['kwargs'], {'ptype': 'web'})
+
     def test_app_usage_separates_apps_periods_and_real_time_events(self):
         other_app = App(
             uuid=uuid.UUID('12345678-1234-5678-1234-567812345679'),
@@ -513,31 +531,6 @@ class UsageProducerTest(SimpleTestCase):
         self.assertEqual(keyed['timestamp'], 1700001234)
 
     @override_settings(WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
-    def test_app_periodic_command_enqueues_current_hour_events_with_delayed_availability(self):
-        module = 'api.management.commands.upload_app_usage'
-        now = datetime.fromtimestamp(self.timestamp, tz=timezone.utc)
-        with mock.patch.object(App, 'config_set') as config_set, \
-                mock.patch.object(App.objects, 'all', return_value=[self.app]), \
-                mock.patch(f'{module}.timezone.now', return_value=now), \
-                mock.patch(f'{module}.random.randint', return_value=120), \
-                mock.patch(f'{module}.enqueue_usage') as enqueue:
-            config_set.latest.return_value = Config(limits={
-                'web': 'standard-web', 'worker': 'standard-worker',
-            })
-            call_command('upload_app_usage')
-
-        enqueue.assert_called_once()
-        events = enqueue.call_args.args[0]
-        self.assertEqual(enqueue.call_args.kwargs, {
-            'available_at': now + timedelta(seconds=120),
-        })
-        self.assertEqual([event['timestamp'] for event in events], [self.hour, self.hour])
-        self.assertEqual([event['identifier'] for event in events], [
-            'cd73a51e9ba5c7c4410b9861a78fb3ffc85f550380b08bc1154d6995d2f6ebfd',
-            '9218cf57dc18179887ac32c5a9b85621effde0938e85afc35d18bc66c12b612f',
-        ])
-
-    @override_settings(WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
     def test_gateway_periodic_command_enqueues_current_hour_events(self):
         module = 'api.management.commands.upload_gateway_usage'
         gateway = Gateway(app=self.app, name='public')
@@ -564,7 +557,6 @@ class UsageProducerTest(SimpleTestCase):
         now = datetime.fromtimestamp(self.timestamp, tz=timezone.utc)
         event = {'identifier': 'a' * 64}
         cases = (
-            ('upload_app_usage', App.objects),
             ('upload_gateway_usage', Gateway.objects),
         )
         for command, manager in cases:
@@ -582,6 +574,176 @@ class UsageProducerTest(SimpleTestCase):
                 self.assertEqual(
                     [call.kwargs['available_at'] for call in enqueue.call_args_list],
                     [now + timedelta(seconds=1), now + timedelta(seconds=2)])
+
+
+@requests_mock.Mocker(real_http=True, adapter=adapter)
+class AppReplicaUsageCommandTest(DryccTestCase):
+    fixtures = ['tests.json']
+
+    def setUp(self):
+        self.user = User.objects.get(username='autotest')
+        self.token = self.get_or_create_token(self.user)
+        self.client.credentials(HTTP_AUTHORIZATION='Token ' + self.token)
+        self.app_id = self.create_app('replica-usage')
+        self.app = App.objects.get(id=self.app_id)
+        self.now = datetime(2026, 12, 5, 1, 10, tzinfo=timezone.utc)
+        self.hour_start = datetime(2026, 12, 5, 0, 0, tzinfo=timezone.utc)
+        self.hour_end = datetime(2026, 12, 5, 1, 0, tzinfo=timezone.utc)
+
+    def tearDown(self):
+        cache.clear()
+
+    def prepare_app(self, structure, limits, updated=None):
+        App.objects.filter(pk=self.app.pk).update(
+            structure=structure,
+            updated=updated or self.hour_start + timedelta(minutes=30),
+        )
+        Config.objects.filter(app=self.app).delete()
+        config = Config.objects.create(app=self.app, limits=limits)
+        Config.objects.filter(pk=config.pk).update(created=self.hour_start)
+        self.app.refresh_from_db()
+        return config
+
+    def metric(self, ptype, replicas):
+        return {
+            'metric': {
+                'namespace': self.app_id,
+                'deployment': f'{self.app_id}-{ptype}',
+            },
+            'value': [int(self.hour_start.timestamp()), str(replicas)],
+        }
+
+    def call_upload(self, items):
+        module = 'api.management.commands.upload_app_usage'
+        with self.settings(
+                WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1'), \
+                mock.patch(
+                    'api.clients.PassportAPI.headers', new_callable=mock.PropertyMock,
+                    return_value={}), \
+                mock.patch('api.tasks.send_usage.delay'), \
+                mock.patch(f'{module}.timezone.now', return_value=self.now), \
+                mock.patch(f'{module}.monitor.query_app_replica_usage',
+                           new=mock.AsyncMock(return_value=items)) as query:
+            call_command('upload_app_usage', lookback_hours=1)
+        return query
+
+    def test_uses_hourly_maximum_and_historical_plan(self, mock_requests):
+        self.prepare_app(
+            {'web': 2},
+            {'web': 'historical-web'},
+        )
+        Config.objects.create(
+            app=self.app, limits={'web': 'latest-web'})
+
+        self.call_upload([
+            self.metric('web', 2),
+            self.metric('web', 8),
+            self.metric('web', 3),
+        ])
+
+        row = UsageOutbox.objects.get()
+        self.assertEqual(row.payload['usage'], 8)
+        self.assertEqual(row.payload['name'], 'historical-web')
+        self.assertEqual(row.payload['timestamp'], int(self.hour_start.timestamp()))
+        self.assertEqual(row.payload['kwargs'], {'ptype': 'web'})
+
+    def test_zero_observation_is_reported(self, mock_requests):
+        self.prepare_app({'web': 1}, {'web': 'standard-web'})
+
+        self.call_upload([self.metric('web', 0)])
+
+        self.assertEqual(UsageOutbox.objects.get().payload['usage'], 0)
+
+    def test_missing_observation_is_not_zero(self, mock_requests):
+        self.prepare_app({'web': 1}, {'web': 'standard-web'})
+
+        with self.assertRaises(CommandError):
+            self.call_upload([])
+
+        self.assertEqual(UsageOutbox.objects.count(), 0)
+
+    def test_run_keeps_current_hour_database_behavior(self, mock_requests):
+        self.prepare_app({'run': 1}, {'run': 'standard-run'})
+
+        query = self.call_upload([])
+
+        query.assert_not_awaited()
+        row = UsageOutbox.objects.get()
+        self.assertEqual(row.payload['usage'], 1)
+        self.assertEqual(row.payload['kwargs'], {'ptype': 'run'})
+        self.assertEqual(
+            row.payload['timestamp'], int(self.now.timestamp()) // 3600 * 3600)
+
+    def test_app_changed_after_hour_is_not_backfilled(self, mock_requests):
+        self.prepare_app(
+            {'web': 1}, {'web': 'standard-web'},
+            updated=self.hour_end + timedelta(seconds=1),
+        )
+
+        query = self.call_upload([self.metric('web', 3)])
+
+        query.assert_not_awaited()
+        self.assertEqual(UsageOutbox.objects.count(), 0)
+
+    @override_settings(
+        WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
+    def test_conflict_does_not_block_other_events(self, mock_requests):
+        first = build_usage_event(
+            app_id=self.app.uuid,
+            workspace=self.app.workspace_id,
+            name='standard-web',
+            type='limits',
+            unit='number',
+            usage=3,
+            kwargs={'ptype': 'web'},
+            timestamp=self.hour_start.timestamp(),
+        )
+        UsageOutbox.objects.create(
+            identifier=first['identifier'],
+            payload=first,
+            available_at=django_timezone.now(),
+        )
+        second = build_usage_event(
+            app_id=self.app.uuid,
+            workspace=self.app.workspace_id,
+            name='standard-worker',
+            type='limits',
+            unit='number',
+            usage=1,
+            kwargs={'ptype': 'worker'},
+            timestamp=self.hour_start.timestamp(),
+        )
+
+        with mock.patch('api.tasks.send_usage.delay'), \
+                mock.patch(
+                    'api.management.commands.upload_app_usage.logger.error') as log_error:
+            failed = UploadAppUsageCommand()._enqueue_events([
+                dict(first, usage=9), second])
+
+        self.assertTrue(failed)
+        log_error.assert_called_once()
+        self.assertTrue(UsageOutbox.objects.filter(
+            identifier=second['identifier']).exists())
+
+    @override_settings(
+        WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
+    def test_enqueue_splits_at_one_thousand_events(self, mock_requests):
+        event = build_usage_event(
+            app_id=self.app.uuid,
+            workspace=self.app.workspace_id,
+            name='standard-web',
+            type='limits',
+            unit='number',
+            usage=1,
+            kwargs={'ptype': 'web'},
+            timestamp=self.hour_start.timestamp(),
+        )
+
+        with mock.patch(
+                'api.management.commands.upload_app_usage.enqueue_usage') as enqueue:
+            UploadAppUsageCommand()._enqueue_events([event] * 1001)
+
+        self.assertEqual([len(call.args[0]) for call in enqueue.call_args_list], [1000, 1])
 
 
 @requests_mock.Mocker(real_http=True, adapter=adapter)
@@ -870,19 +1032,18 @@ class UsageCommandTest(SimpleTestCase):
     def test_empty_commands_do_not_enqueue_empty_batches(self):
         modules = {
             name: f'api.management.commands.upload_{name}_usage'
-            for name in ('app', 'gateway', 'volume', 'network')
+            for name in ('gateway', 'volume', 'network')
         }
         with mock.patch.object(App.objects, 'all', return_value=[]), \
                 mock.patch.object(Gateway.objects, 'all', return_value=[]), \
-                mock.patch(f"{modules['app']}.enqueue_usage") as app_enqueue, \
                 mock.patch(f"{modules['gateway']}.enqueue_usage") as gateway_enqueue, \
                 mock.patch(f"{modules['volume']}.enqueue_usage") as volume_enqueue, \
                 mock.patch(f"{modules['network']}.enqueue_usage") as network_enqueue:
-            for command in ('app', 'gateway', 'volume', 'network'):
+            for command in ('gateway', 'volume', 'network'):
                 with self.subTest(command=command):
                     call_command(f'upload_{command}_usage')
 
-        for enqueue in (app_enqueue, gateway_enqueue, volume_enqueue, network_enqueue):
+        for enqueue in (gateway_enqueue, volume_enqueue, network_enqueue):
             enqueue.assert_not_called()
 
     def test_commands_use_lightweight_disabled_guard(self):
