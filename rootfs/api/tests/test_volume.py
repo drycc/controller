@@ -38,6 +38,19 @@ class VolumeTest(DryccTransactionTestCase):
         # make sure every test has a clean slate for k8s mocking
         cache.clear()
 
+    def test_volume_serializer_preserves_snake_case_parameters(self, mock_requests):
+        from api import serializers
+        serializer = serializers.VolumeSerializer(data={
+            'name': 'oss-vol', 'type': 'oss', 'size': '1G',
+            'parameters': {'oss': {
+                'bucket': 'b', 'server': 'http://s3',
+                'access_key': 'AK', 'secret_key': 'SK',
+            }},
+        })
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(
+            serializer.validated_data['parameters']['oss']['access_key'], 'AK')
+
     def test_volumecreate(self, mock_requests):
         """Test that the serialized response contains only relevant data."""
         app_id = self.create_app()

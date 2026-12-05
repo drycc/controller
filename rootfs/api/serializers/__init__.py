@@ -721,7 +721,7 @@ class VolumeSerializer(serializers.ModelSerializer):
 
     app = serializers.SlugRelatedField(slug_field='id', read_only=True)
     path = JSONFieldSerializer(required=False, binary=True)
-    parameters = CamelCaseJSONField(required=False)
+    parameters = JSONFieldSerializer(required=False)
 
     class Meta:
         """Metadata options for a :class:`AppVolumeSerializer`."""

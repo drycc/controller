@@ -50,3 +50,7 @@ client/_scripts/ci/bintray-ci.json
 
 # opencode omagents
 .omagents/
+
+# helm dependency build artifacts
+charts/*/Chart.lock
+charts/*/charts/
