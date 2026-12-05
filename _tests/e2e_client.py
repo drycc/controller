@@ -205,6 +205,27 @@ def wait_pod_ready(app, labels, timeout):
     return wait_until(ready, timeout)
 
 
+def wait_deployment_replicas(app, ptype, replicas, timeout):
+    def ready():
+        deployment = kubectl_json("deployment", f"{app}-{ptype}", app)
+        return deployment.get("status", {}).get("readyReplicas", 0) == replicas
+
+    return wait_until(ready, timeout)
+
+
+def wait_hpa(app, ptype, timeout):
+    return wait_until(
+        lambda: kubectl_json("hpa", f"{app}-{ptype}", app), timeout)
+
+
+def wait_app_structure(api, app, ptype, replicas, timeout):
+    def matches():
+        structure = api.get(f"/v2/apps/{app}").get("structure", {})
+        return structure.get(ptype) == replicas
+
+    return wait_until(matches, timeout)
+
+
 def assert_workload(app, version):
     kubectl_json("deployment", f"{app}-web", app)
     kubectl_json("service", app, app)
@@ -273,6 +294,19 @@ def deploy_scale():
     version = latest_release(api, app)["version"]
     wait_release(api, app, version, timeout=300)
     assert_workload(app, version)
+
+    config = api.post(
+        f"/v2/apps/{app}/config",
+        {"values": [{"name": "E2E_VALUE", "value": "1", "group": "global"}]})
+    assert config["values"][0]["value"] == "1"
+    version = latest_release(api, app)["version"]
+    wait_release(api, app, version, timeout=300)
+    api.post(f"/v2/apps/{app}/ptypes/scale", {"web": 2})
+    wait_deployment_replicas(app, "web", 2, timeout=180)
+    api.post(f"/v2/apps/{app}/settings", {
+        "autoscale": {"web": {"min": 1, "max": 3, "cpu_percent": 50}}})
+    wait_hpa(app, "web", timeout=120)
+    wait_app_structure(api, app, "web", 2, timeout=60)
 
 
 def main():
