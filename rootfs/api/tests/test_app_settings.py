@@ -165,6 +165,65 @@ class TestAppSettings(DryccTransactionTestCase):
         self.assertEqual(response.status_code, 201, response.data)
         self.assertNotIn('cmd', response.data['autoscale'])
 
+    def test_sync_autoscale_recreates_missing_hpa(self, mock_requests):
+        app_id = self.create_app()
+        scale = {'autoscale': {'cmd': {'min': 2, 'max': 5, 'cpu_percent': 45}}}
+        response = self.client.post(f'/v2/apps/{app_id}/settings', scale)
+        self.assertEqual(response.status_code, 201, response.data)
+        app = App.objects.get(id=app_id)
+        name = f'{app_id}-cmd'
+        app.scheduler.hpa.delete(app_id, name)
+
+        app.sync_autoscale()
+
+        hpa = app.scheduler.hpa.get(app_id, name).json()
+        self.assertEqual(hpa['spec']['minReplicas'], 2)
+        self.assertEqual(hpa['spec']['maxReplicas'], 5)
+        self.assertEqual(hpa['spec']['targetCPUUtilizationPercentage'], 45)
+
+    def test_sync_autoscale_restores_drifted_hpa(self, mock_requests):
+        app_id = self.create_app()
+        scale = {'autoscale': {'cmd': {'min': 2, 'max': 5, 'cpu_percent': 45}}}
+        response = self.client.post(f'/v2/apps/{app_id}/settings', scale)
+        self.assertEqual(response.status_code, 201, response.data)
+        app = App.objects.get(id=app_id)
+        name = f'{app_id}-cmd'
+        target = {'apiVersion': 'apps/v1', 'kind': 'Deployment',
+                  'metadata': {'name': name}}
+        app.scheduler.hpa.update(
+            app_id, name, app_type='cmd', target=target,
+            min=4, max=9, cpu_percent=80)
+
+        app.sync_autoscale()
+
+        hpa = app.scheduler.hpa.get(app_id, name).json()
+        self.assertEqual(hpa['spec']['minReplicas'], 2)
+        self.assertEqual(hpa['spec']['maxReplicas'], 5)
+        self.assertEqual(hpa['spec']['targetCPUUtilizationPercentage'], 45)
+
+    def test_sync_autoscale_removes_unconfigured_hpa(self, mock_requests):
+        app_id = self.create_app()
+        app = App.objects.get(id=app_id)
+        name = f'{app_id}-worker'
+        target = {'apiVersion': 'apps/v1', 'kind': 'Deployment',
+                  'metadata': {'name': name}}
+        app.scheduler.hpa.create(
+            app_id, name, app_type='worker', target=target,
+            min=2, max=5, cpu_percent=45)
+
+        app.sync_autoscale()
+
+        response = app.scheduler.hpa.get(app_id, name, ignore_exception=True)
+        self.assertEqual(response.status_code, 404)
+
+    def test_sync_autoscale_accepts_already_absent_hpa(self, mock_requests):
+        app_id = self.create_app()
+        app = App.objects.get(id=app_id)
+
+        app.sync_autoscale()
+
+        self.assertFalse(app.appsettings_set.latest().autoscale)
+
     def test_failed_autoscale_can_be_retried(self, mock_requests):
         app_id = self.create_app()
         settings_url = f'/v2/apps/{app_id}/settings'

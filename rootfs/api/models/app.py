@@ -1414,6 +1414,29 @@ class AutoscaleMixin(AppBaseMixin):
             else:
                 raise ServiceUnavailable(str(e)) from e
 
+    def sync_autoscale(self):
+        """Repair configured HPAs and remove managed HPAs no longer configured."""
+        desired = self.appsettings_set.latest().autoscale
+        response = self.scheduler.hpa.get(self.id, labels={'heritage': 'drycc'})
+        if response.status_code != 200:
+            raise ServiceUnavailable(
+                f'Could not get HPAs for App {self.id}')
+        managed = {}
+        for hpa in response.json().get('items', []):
+            ptype = hpa.get('metadata', {}).get('labels', {}).get('type')
+            if ptype:
+                managed[ptype] = hpa['metadata']['name']
+        for ptype, scale in desired.items():
+            self.autoscale(ptype, scale)
+        for ptype, name in managed.items():
+            if ptype in desired:
+                continue
+            try:
+                self.scheduler.hpa.delete(self.id, name)
+            except KubeHTTPException as e:
+                if e.response.status_code != 404:
+                    raise ServiceUnavailable(str(e)) from e
+
 
 class UsageMixin(AppBaseMixin):
     """Mixin for usage reporting."""

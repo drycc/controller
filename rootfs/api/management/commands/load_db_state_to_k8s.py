@@ -1,5 +1,5 @@
 import logging
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.shortcuts import get_object_or_404
 
 from api.models.key import Key
@@ -9,7 +9,7 @@ from api.models.certificate import Certificate
 from api.models.service import Service
 from api.models.volume import Volume
 from api.models.gateway import Route, Gateway
-from api.exceptions import DryccException, AlreadyExists
+from api.exceptions import DryccException, AlreadyExists, ServiceUnavailable
 
 
 logger = logging.getLogger(__name__)
@@ -28,13 +28,24 @@ class Command(BaseCommand):
             print('WARNING: {} has a deployment in progress. '
                   'Skipping deployment...'.format(app))
         except DryccException as error:
+            self.failed = True
             logger.exception(error)
             print('ERROR: There was a problem deploying {} '
+                  'due to {}'.format(app, str(error)))
+
+    def _sync_autoscale(self, app):
+        try:
+            app.sync_autoscale()
+        except (DryccException, ServiceUnavailable) as error:
+            self.failed = True
+            logger.exception(error)
+            print('ERROR: There was a problem syncing autoscale for {} '
                   'due to {}'.format(app, str(error)))
 
     def handle(self, *args, **options):
         """Publishes Drycc platform state from the database to kubernetes."""
         print("Publishing DB state to kubernetes...")
+        self.failed = False
 
         self.save_apps()
 
@@ -48,7 +59,10 @@ class Command(BaseCommand):
         print("Deploying available applications.")
         for app in App.objects.filter(archived=False):
             self._deploy(app)
+            self._sync_autoscale(app)
         print("Done Publishing DB state to kubernetes.")
+        if self.failed:
+            raise CommandError('Publishing DB state completed with errors')
 
     def save_apps(self):
         """Saves important Django data models to the database."""

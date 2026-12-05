@@ -3,10 +3,11 @@ from unittest import mock
 
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
+from django.core.management.base import CommandError
 from django.contrib.auth import get_user_model
 from rest_framework.exceptions import PermissionDenied
 
-from api.exceptions import Conflict
+from api.exceptions import Conflict, ServiceUnavailable
 from api.management.commands.load_db_state_to_k8s import Command
 from api.models.app import App
 from api.models.workspace import WorkspaceMember
@@ -209,9 +210,26 @@ class AppArchiveTest(DryccTestCase):
         with (
             mock.patch.object(Command, 'save_apps'),
             mock.patch.object(Command, '_deploy') as deploy,
+            mock.patch.object(Command, '_sync_autoscale') as sync_autoscale,
         ):
             Command().handle()
 
         deployed_ids = [call.args[0].id for call in deploy.call_args_list]
         self.assertIn(active_id, deployed_ids)
         self.assertNotIn(archived_id, deployed_ids)
+        synced_ids = [call.args[0].id for call in sync_autoscale.call_args_list]
+        self.assertIn(active_id, synced_ids)
+        self.assertNotIn(archived_id, synced_ids)
+
+    def test_load_db_state_reports_autoscale_failure(self, mock_requests):
+        self.create_app(workspace=self.workspace_id)
+
+        with (
+            mock.patch.object(Command, 'save_apps'),
+            mock.patch.object(Command, '_deploy'),
+            mock.patch.object(
+                App, 'sync_autoscale',
+                side_effect=ServiceUnavailable('HPA unavailable')),
+            self.assertRaises(CommandError),
+        ):
+            Command().handle()
