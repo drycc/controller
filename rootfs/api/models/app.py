@@ -152,6 +152,18 @@ class LifecycleMixin(AppBaseMixin):
         except Release.DoesNotExist:
             Release.objects.create(version=1, app=self, config=cfg, build=None)
 
+        self._ensure_infrastructure_to_k8s()
+        try:
+            self.appsettings_set.latest()
+        except AppSettings.DoesNotExist:
+            AppSettings.objects.create(app=self, routable=True, autodeploy=True, autorollback=True)
+        try:
+            self.tls_set.latest()
+        except TLS.DoesNotExist:
+            TLS.objects.create(app=self)
+
+    def _ensure_infrastructure_to_k8s(self) -> None:
+        """Ensure the Namespace and its managed infrastructure resources exist."""
         namespace = self.id
         self.log("creating Namespace {} and services".format(namespace), level=logging.DEBUG)
         try:
@@ -163,14 +175,6 @@ class LifecycleMixin(AppBaseMixin):
                 raise ServiceUnavailable("Could not create the Namespace in Kubernetes") from e
         self._create_resource_quota()
         self._create_network_policy()
-        try:
-            self.appsettings_set.latest()
-        except AppSettings.DoesNotExist:
-            AppSettings.objects.create(app=self, routable=True, autodeploy=True, autorollback=True)
-        try:
-            self.tls_set.latest()
-        except TLS.DoesNotExist:
-            TLS.objects.create(app=self)
 
     def transfer_to(self, workspace):
         """Move the app to another workspace and reprovision its managed resources."""

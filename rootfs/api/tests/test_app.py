@@ -20,7 +20,7 @@ from django.test.utils import override_settings
 from kombu.exceptions import OperationalError
 
 from api.models.app import App
-from api.models.base import PTYPE_WEB
+from api.models.base import K8sReconcileMixin, PTYPE_WEB
 from api.models.build import Build
 from api.models.config import Config
 from api.models.domain import Domain
@@ -80,6 +80,88 @@ class AppTest(DryccTestCase):
     def tearDown(self):
         # make sure every test has a clean slate for k8s mocking
         cache.clear()
+
+    def _create_uninitialized_app(self):
+        with mock.patch.object(App, 'create', autospec=True):
+            return App.objects.create(
+                id='infrastructure-app',
+                workspace=Workspace.objects.get(id=self.workspace_id),
+            )
+
+    def test_reconcile_contract_requires_an_implementation(self, mock_requests):
+        with self.assertRaises(NotImplementedError):
+            K8sReconcileMixin().reconcile_to_k8s()
+
+    def test_app_create_shares_infrastructure_reconciliation(self, mock_requests):
+        with mock.patch.object(
+                App, '_ensure_infrastructure_to_k8s', autospec=True) as reconcile:
+            app_id = self.create_app()
+
+        reconcile.assert_called_once()
+        self.assertEqual(reconcile.call_args.args[0].id, app_id)
+
+    def test_infrastructure_reconciliation_creates_missing_resources(self, mock_requests):
+        app = self._create_uninitialized_app()
+        quota_template = '{"spec": {"hard": {"pods": "50"}}}'
+        policy_template = '{"spec": {"podSelector": {}}}'
+
+        with self.settings(
+                DRYCC_RESOURCE_QUOTA_TEMPLATE=quota_template,
+                DRYCC_NETWORK_POLICY_TEMPLATE=policy_template):
+            result = app._ensure_infrastructure_to_k8s()
+
+        self.assertIsNone(result)
+        self.assertEqual(app.scheduler.ns.get(app.id).json()['metadata']['name'], app.id)
+        quota = app.scheduler.resourcequotas.get(app.id, app.RESOURCE_QUOTA_NAME).json()
+        self.assertEqual(quota['spec'], {'hard': {'pods': '50'}})
+        policy = app.scheduler.networkpolicy.get(app.id, app.id).json()
+        self.assertEqual(policy['spec'], {'podSelector': {}})
+
+    def test_infrastructure_reconciliation_does_not_create_default_rows(self, mock_requests):
+        app = self._create_uninitialized_app()
+
+        app._ensure_infrastructure_to_k8s()
+
+        self.assertFalse(app.config_set.exists())
+        self.assertFalse(app.release_set.exists())
+        self.assertFalse(app.appsettings_set.exists())
+        self.assertFalse(app.tls_set.exists())
+
+    def test_infrastructure_reconciliation_preserves_existing_resources(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        custom_hard = {'pods': '99', 'requests.cpu': '25'}
+        custom_spec = {'podSelector': {'matchLabels': {'drycc.cc/custom': 'true'}}}
+        app.scheduler.resourcequotas.create(
+            app.id, app.RESOURCE_QUOTA_NAME, spec={'hard': custom_hard})
+        app.scheduler.networkpolicy.create(app.id, app.id, spec=custom_spec)
+
+        with self.settings(
+                DRYCC_RESOURCE_QUOTA_TEMPLATE='{"spec": {"hard": {"pods": "50"}}}',
+                DRYCC_NETWORK_POLICY_TEMPLATE='{"spec": {"podSelector": {}}}'):
+            app._ensure_infrastructure_to_k8s()
+
+        quota = app.scheduler.resourcequotas.get(app.id, app.RESOURCE_QUOTA_NAME).json()
+        self.assertEqual(quota['spec']['hard'], custom_hard)
+        policy = app.scheduler.networkpolicy.get(app.id, app.id).json()
+        self.assertEqual(policy['spec'], custom_spec)
+
+    def test_infrastructure_reconciliation_does_not_save_or_mutate_app(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        before = (app.updated, dict(app.structure), app.archived, app.workspace_id)
+
+        with mock.patch.object(
+                App, 'save', autospec=True,
+                side_effect=AssertionError('infrastructure reconciliation saved App')):
+            with self.settings(
+                    DRYCC_RESOURCE_QUOTA_TEMPLATE='{"spec": {"hard": {"pods": "50"}}}',
+                    DRYCC_NETWORK_POLICY_TEMPLATE='{"spec": {"podSelector": {}}}'):
+                app._ensure_infrastructure_to_k8s()
+
+        self.assertEqual(
+            (app.updated, app.structure, app.archived, app.workspace_id), before)
+        app.refresh_from_db()
+        self.assertEqual(
+            (app.updated, app.structure, app.archived, app.workspace_id), before)
 
     def test_app_network_policy(self, mock_requests):
         """
