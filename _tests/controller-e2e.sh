@@ -82,7 +82,9 @@ scenario_volumes_oss() {
 scenario_usage_outbox() {
   python3 "$SCRIPT_DIR/e2e_client.py" usage-outbox
 }
-scenario_reconcile() { :; }
+scenario_reconcile() {
+  python3 "$SCRIPT_DIR/e2e_client.py" reconcile
+}
 
 selected_scenarios() {
   local all=("${CORE_SCENARIOS[@]}")

@@ -615,6 +615,25 @@ def usage_outbox():
         delete_if_exists(api, "e2e-usage")
 
 
+@scenario("reconcile")
+def reconcile():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    app = prepare_deployed_app(api, "e2e-reconcile")
+    run_kubectl("-n", app, "delete", "deployment", f"{app}-web")
+    run_manage_command("load_db_state_to_k8s")
+    wait_deployment_replicas(app, "web", 1, timeout=180)
+    api.post(f"/v2/apps/{app}/archive")
+    run_kubectl("-n", app, "delete", "deployment", f"{app}-web")
+    run_manage_command("load_db_state_to_k8s")
+    assert_resource_absent("deployment", f"{app}-web", app)
+
+
+def assert_resource_absent(kind, name, namespace):
+    output = run_kubectl(
+        "get", kind, name, "-n", namespace, "--ignore-not-found", "-o", "name")
+    assert output == "", output
+
+
 def main():
     if len(sys.argv) != 2:
         print("usage: e2e_client.py <scenario>", file=sys.stderr)
