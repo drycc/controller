@@ -52,9 +52,17 @@ scenario_install() {
   kubectl -n drycc wait --for=condition=complete job/drycc-controller-job-upgrade --timeout=300s
   kubectl get mutatingwebhookconfiguration drycc-controller-mutate \
     -o jsonpath='{.webhooks[0].clientConfig.caBundle}' | grep -q .
+  [ "$(kubectl get mutatingwebhookconfiguration drycc-controller-mutate \
+    -o jsonpath='{.webhooks[0].failurePolicy}')" = "Ignore" ]
+  [ "$(kubectl get mutatingwebhookconfiguration drycc-controller-mutate \
+    -o jsonpath='{.webhooks[0].sideEffects}')" = "NoneOnDryRun" ]
   kubectl -n drycc exec deployment/drycc-controller-api -- curl -fsS localhost:8000/healthz
   kubectl -n drycc exec deployment/drycc-controller-api -- curl -fsS localhost:8000/readiness
   [ "$(kubectl -n drycc get cronjob -o name | wc -l)" -ge 2 ]
+  kubectl -n drycc get cronjob drycc-controller-cronjob-quarter > /dev/null
+  kubectl -n drycc get cronjob drycc-controller-cronjob-quarter \
+    -o jsonpath='{.spec.jobTemplate.spec.template.spec.containers[*].name}' \
+    | grep -q 'drycc-controller-sync-app-replicas'
   kubectl -n drycc get serviceaccount drycc-controller > /dev/null
   kubectl get clusterrole drycc:drycc-controller > /dev/null
   kubectl get clusterrolebinding drycc:drycc-controller > /dev/null

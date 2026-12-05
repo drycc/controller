@@ -415,6 +415,12 @@ wait_for_webhook() {
     'kubectl -n e2e-webhook-probe scale deployment probe --replicas=2 >/dev/null 2>&1'; then
     fail "mutate webhook did not become callable"
   fi
+  # failurePolicy: Ignore lets the scale succeed even when the webhook is down;
+  # require the mutate Pod to have received the admission request.
+  if ! wait_for 60 bash -c \
+    'kubectl -n drycc logs deployment/drycc-controller-mutate --since=60s 2>/dev/null | grep -q "POST /v2/mutate"'; then
+    fail "mutate webhook did not receive the probe scale"
+  fi
   kubectl delete namespace e2e-webhook-probe --wait=true > /dev/null 2>&1
 }
 
