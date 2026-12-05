@@ -122,6 +122,17 @@ install_gateway_crds() {
     crd/httproutes.gateway.networking.k8s.io --timeout=120s
 }
 
+install_cert_manager_crds() {
+  local version=${CERT_MANAGER_VERSION:-v1.21.3}
+  log "install cert-manager CRDs $version"
+  kubectl apply -f \
+    "https://github.com/cert-manager/cert-manager/releases/download/${version}/cert-manager.crds.yaml"
+  kubectl wait --for=condition=Established \
+    crd/issuers.cert-manager.io --timeout=120s
+  kubectl wait --for=condition=Established \
+    crd/certificates.cert-manager.io --timeout=120s
+}
+
 install_deps() {
   log "install PostgreSQL and Valkey fixtures"
   kubectl create namespace drycc --dry-run=client -o yaml | kubectl apply -f -
@@ -156,6 +167,7 @@ prepare_environment() {
   setup_kind
   build_and_load
   install_gateway_crds
+  install_cert_manager_crds
   install_deps
   install_controller
 }

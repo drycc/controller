@@ -131,6 +131,39 @@ def ensure_workspace(api, name):
     })
 
 
+def workspace_name(app):
+    """Workspace ids only allow [0-9a-z]; App ids may contain hyphens."""
+    return app.replace("-", "")
+
+
+def create_app(api, app, workspace):
+    return api.post("/v2/apps", {"id": app, "workspace": workspace})
+
+
+def delete_app(api, app):
+    api.delete(f"/v2/apps/{app}")
+
+
+def delete_if_exists(api, app):
+    try:
+        api.delete(f"/v2/apps/{app}")
+    except ApiError as error:
+        if error.status != 404:
+            raise
+    # A failed create can leave an orphan namespace that would make the next
+    # create return 409; clear it before the scenario retries.
+    if run_kubectl("get", "namespace", app, "--ignore-not-found", "-o", "name"):
+        run_kubectl("delete", "namespace", app, "--ignore-not-found", "--wait=true")
+
+
+def wait_namespace_gone(app, timeout):
+    wait_until(
+        lambda: run_kubectl(
+            "get", "namespace", app, "--ignore-not-found", "-o", "name") == "",
+        timeout,
+    )
+
+
 def scenario(name):
     def register(function):
         SCENARIOS[name] = function
@@ -146,6 +179,22 @@ def auth():
     with raises(ApiError) as error:
         anonymous.get("/v2/apps")
     assert error.value.status == 401
+
+
+@scenario("app-lifecycle")
+def app_lifecycle():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    app = "e2e-lifecycle"
+    workspace = workspace_name(app)
+    ensure_workspace(api, workspace)
+    delete_if_exists(api, app)
+    body = create_app(api, app, workspace)
+    assert body["id"] == app
+    kubectl_json("namespace", app)
+    assert kubectl_json("resourcequota", "drycc-app", app)
+    assert kubectl_json("networkpolicy", None, app)["items"]
+    delete_app(api, app)
+    wait_namespace_gone(app, 120)
 
 
 def main():
