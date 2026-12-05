@@ -268,7 +268,7 @@ class ServiceTest(DryccTransactionTestCase):
                         Service, 'scheduler', new_callable=mock.PropertyMock) as scheduler:
                     scheduler.return_value.svc.get.side_effect = error
                     with self.assertRaises(ServiceUnavailable) as raised:
-                        service.refresh_k8s_svc()
+                        service.reconcile_to_k8s()
                     self.assertIs(raised.exception.__cause__, error)
                     scheduler.return_value.svc.create.assert_not_called()
 
@@ -281,14 +281,34 @@ class ServiceTest(DryccTransactionTestCase):
                 Service, 'scheduler', new_callable=mock.PropertyMock) as scheduler:
             scheduler.return_value.svc.get.side_effect = KubeHTTPException(
                 response, 'get Service')
-            service.refresh_k8s_svc()
+            service.reconcile_to_k8s()
             scheduler.return_value.svc.create.assert_called_once()
+
+    def test_reconcile_to_k8s_refreshes_service_without_model_save(self):
+        app = App.objects.get(id=self.create_app())
+        service = Service.objects.create(app=app, name='test-service', ptype='web')
+
+        with mock.patch.object(Service, 'save', autospec=True) as save:
+            self.assertIsNone(service.reconcile_to_k8s())
+
+        save.assert_not_called()
+        k8s_service = service.scheduler.svc.get(app.id, service.name).json()
+        self.assertEqual(k8s_service['spec']['selector']['type'], 'web')
+
+    def test_service_save_uses_reconcile_contract(self):
+        app = App.objects.get(id=self.create_app())
+        service = Service(app=app, name='test-service', ptype='web')
+
+        with mock.patch.object(Service, 'reconcile_to_k8s', autospec=True) as reconcile:
+            service.save()
+
+        reconcile.assert_called_once_with(service)
 
     def test_service_url_name_is_validated(self):
         app_id = self.create_app()
         ports = [{'port': 80, 'protocol': 'TCP', 'target_port': 5000}]
 
-        with mock.patch.object(Service, 'refresh_k8s_svc') as refresh:
+        with mock.patch.object(Service, 'reconcile_to_k8s') as refresh:
             for name in ('default', 'drycc-system', 'x', 'a' * 64):
                 with self.subTest(name=name):
                     response = self.apply_service(

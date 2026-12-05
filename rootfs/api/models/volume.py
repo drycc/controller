@@ -16,7 +16,7 @@ from api.validators import validate_label
 from api.exceptions import DryccException, ServiceUnavailable
 from api.usage import build_usage_event, enqueue_usage
 from scheduler import KubeException
-from .base import UuidAuditedModel, handle_k8s_upsert_error
+from .base import K8sReconcileMixin, UuidAuditedModel, handle_k8s_upsert_error
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ def unit_to_bytes(size):
     return round(_)
 
 
-class Volume(UuidAuditedModel):
+class Volume(K8sReconcileMixin, UuidAuditedModel):
     TYPE_CHOICES = (
         ("csi", "container storage interface"),
         ("nfs", "network file system"),
@@ -161,7 +161,7 @@ class Volume(UuidAuditedModel):
         if volume is None:
             return
         try:
-            volume.save_to_k8s()
+            volume.reconcile_to_k8s()
         except Exception:
             try:
                 if created:
@@ -177,7 +177,7 @@ class Volume(UuidAuditedModel):
             except Exception:
                 logger.exception('Usage enrollment failed for Volume %s', volume_pk)
 
-    def save_to_k8s(self):
+    def reconcile_to_k8s(self) -> None:
         if self.type in settings.DRYCC_VOLUME_TEMPLATE:
             self._save_pv()
         self._save_pvc()

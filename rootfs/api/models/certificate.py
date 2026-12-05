@@ -14,7 +14,7 @@ from rest_framework.exceptions import ValidationError
 from api.validators import validate_label
 from api.exceptions import ServiceUnavailable
 from scheduler import KubeException
-from .base import AuditedModel
+from .base import AuditedModel, K8sReconcileMixin
 from .domain import Domain
 
 User = get_user_model()
@@ -91,7 +91,7 @@ def validate_cert_pair(certificate, private_key):
     return (cert, pkey)
 
 
-class Certificate(AuditedModel):
+class Certificate(K8sReconcileMixin, AuditedModel):
     """
     Public and private key pair used to secure application traffic at the router.
     """
@@ -172,6 +172,10 @@ class Certificate(AuditedModel):
 
         # Delete from DB
         return super(Certificate, self).delete(*args, **kwargs)
+
+    def reconcile_to_k8s(self) -> None:
+        for domain in self.domain_set.all():
+            self.attach_in_kubernetes(domain)
 
     def attach(self, *args, **kwargs):
         # add the certificate to the domain

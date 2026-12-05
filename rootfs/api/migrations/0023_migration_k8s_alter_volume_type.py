@@ -7,7 +7,7 @@ from api.models.volume import Volume
 def save_volume_to_k8s(apps, schema_editor):
     for volume in Volume.objects.all():
         if volume.type == 'nfs':
-            volume.save_to_k8s()
+            volume.reconcile_to_k8s()
 
 
 class Migration(migrations.Migration):

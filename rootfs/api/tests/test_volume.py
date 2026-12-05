@@ -188,6 +188,32 @@ class VolumeTest(DryccTransactionTestCase):
                 write.assert_not_called()
         self.assertFalse(Volume.objects.filter(app=app, name=volume.name).exists())
 
+    def test_reconcile_to_k8s_provisions_without_model_save_or_create_usage(
+            self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        volume = Volume.objects.create(app=app, name='myvolume', size='500G')
+
+        with (
+            self.settings(DRYCC_VOLUME_TEMPLATE={'csi': ''}),
+            mock.patch.object(Volume, 'save', autospec=True) as save,
+            mock.patch.object(Volume, '_emit_create_usage', autospec=True) as emit_usage,
+            mock.patch.object(Volume, '_save_pv', autospec=True) as save_pv,
+            mock.patch.object(Volume, '_save_pvc', autospec=True) as save_pvc,
+        ):
+            self.assertIsNone(volume.reconcile_to_k8s())
+
+        save.assert_not_called()
+        emit_usage.assert_not_called()
+        save_pv.assert_called_once_with(volume)
+        save_pvc.assert_called_once_with(volume)
+
+    def test_volume_create_uses_reconcile_contract(self, mock_requests):
+        app = App.objects.get(id=self.app_id)
+        with mock.patch.object(Volume, 'reconcile_to_k8s', autospec=True) as reconcile:
+            volume = Volume.objects.create(app=app, name='myvolume', size='500G')
+
+        reconcile.assert_called_once_with(volume)
+
     def test_broker_failure_does_not_block_volume_provisioning(self, mock_requests):
         app = App.objects.get(id=self.app_id)
         with (
@@ -196,7 +222,7 @@ class VolumeTest(DryccTransactionTestCase):
                        new_callable=mock.PropertyMock, return_value={}),
             mock.patch('api.tasks.send_usage.delay',
                        side_effect=RuntimeError('broker unavailable')),
-            mock.patch.object(Volume, 'save_to_k8s', autospec=True) as provision,
+            mock.patch.object(Volume, 'reconcile_to_k8s', autospec=True) as provision,
         ):
             Volume.objects.create(app=app, name='myvolume', size='500G')
 
@@ -258,7 +284,7 @@ class VolumeTest(DryccTransactionTestCase):
             mock.patch('api.clients.ManagerAPI.get_user_status', return_value=(True, None)),
             mock.patch('api.tasks.send_usage.delay') as send_usage,
             mock.patch.object(
-                Volume, 'save_to_k8s', autospec=True,
+                Volume, 'reconcile_to_k8s', autospec=True,
                 side_effect=ServiceUnavailable('volume provisioning unavailable')),
         ):
             response = self.client.post(url, data)
@@ -287,7 +313,7 @@ class VolumeTest(DryccTransactionTestCase):
     def test_deleted_volume_is_not_provisioned_after_commit(self, mock_requests):
         app = App.objects.get(id=self.app_id)
         with (
-            mock.patch.object(Volume, 'save_to_k8s', autospec=True) as provision,
+            mock.patch.object(Volume, 'reconcile_to_k8s', autospec=True) as provision,
             mock.patch.object(Volume, 'delete_from_k8s'),
         ):
             with transaction.atomic():

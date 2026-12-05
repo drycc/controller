@@ -489,7 +489,7 @@ class FilerProxyConsumerTest(ConsumerTestCase):
         super().setUp()
         # Create a test volume using Volume.objects.create to avoid k8s calls
         # We'll patch the save method to prevent k8s interactions
-        with patch.object(Volume, 'save_to_k8s'), patch.object(Volume, 'delete_from_k8s'):
+        with patch.object(Volume, 'reconcile_to_k8s'), patch.object(Volume, 'delete_from_k8s'):
             self.test_volume = Volume.objects.create(
                 app=self.app,
                 name='test-volume',
