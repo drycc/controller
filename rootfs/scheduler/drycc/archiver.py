@@ -22,13 +22,19 @@ class NamespaceArchiver(object):
                 self._archive_workload(resource, namespace, workload)
 
     def unarchive(self, namespace):
-        for resource in (self.scheduler.deployment, self.scheduler.statefulset):
+        for resource, kind in (
+            (self.scheduler.deployment, 'Deployment'),
+            (self.scheduler.statefulset, 'StatefulSet'),
+        ):
             workloads = resource.get(namespace).json()['items']
             for workload in workloads:
+                # Kubernetes list items omit `kind`; restore validation needs it.
+                workload.setdefault('kind', kind)
                 self._unarchive_workload(resource, namespace, workload)
         hpas = self.scheduler.hpa.get(
             namespace, api_version='autoscaling/v2').json()['items']
         for hpa in hpas:
+            hpa.setdefault('kind', 'HorizontalPodAutoscaler')
             self._unarchive_workload(
                 self.scheduler.hpa, namespace, hpa, api_version='autoscaling/v2')
 

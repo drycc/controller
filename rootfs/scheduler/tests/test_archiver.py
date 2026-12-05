@@ -1,4 +1,5 @@
 import json
+from unittest import mock
 
 from scheduler import KubeException
 from scheduler.drycc.archiver import NamespaceArchiver
@@ -101,6 +102,33 @@ class NamespaceArchiverTest(TestCase):
         deployment = self.scheduler.deployment.get(self.namespace, name).json()
         self.assertEqual(deployment['spec']['replicas'], 4)
         self.assertNotIn('drycc.cc/archive', deployment['metadata']['annotations'])
+
+    def test_unarchive_accepts_list_items_without_kind(self):
+        workload = {
+            'metadata': {
+                'name': 'deployment-without-kind',
+                'annotations': {'drycc.cc/archive': '{"spec":{"replicas":3}}'},
+            },
+            'spec': {'replicas': 0},
+        }
+        deployment_response = mock.Mock()
+        deployment_response.json.return_value = {'items': [workload]}
+        statefulset_response = mock.Mock()
+        statefulset_response.json.return_value = {'items': []}
+        hpa_response = mock.Mock()
+        hpa_response.json.return_value = {'items': []}
+        with mock.patch.object(
+                self.scheduler.deployment, 'get', return_value=deployment_response), \
+                mock.patch.object(
+                    self.scheduler.statefulset, 'get', return_value=statefulset_response), \
+                mock.patch.object(
+                    self.scheduler.hpa, 'get', return_value=hpa_response), \
+                mock.patch.object(self.scheduler.deployment, 'patch') as patch:
+            NamespaceArchiver(self.scheduler).unarchive(self.namespace)
+
+        patch.assert_called_once()
+        self.assertEqual(
+            patch.call_args.kwargs['manifest']['spec']['replicas'], 3)
 
     def test_archive_and_unarchive_statefulset(self):
         name = self.create_statefulset(replicas=2)
