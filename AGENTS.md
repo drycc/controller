@@ -757,15 +757,17 @@ logger = logging.getLogger(__name__)
   never adds orphan ptypes. Kubernetes errors are converted and isolated per App;
   drift corrections log App, ptype, old, and new values.
 - Replica updates are compared in Python and then batched at
-  `appReplicaSync.batchSize` (default 500). Each App appears once in a
-  parameterized `UPDATE ... FROM (VALUES ...)` JSONB patch guarded by
+  `DRYCC_APP_REPLICA_SYNC_BATCH_SIZE` (default 200). Configure overrides through the
+  Chart's existing `environment` map; there is no dedicated Helm batch-size value.
+  Each App appears once in a parameterized `UPDATE ... FROM (VALUES ...)` JSONB
+  patch guarded by
   `structure @> expected`, `NOT structure ?| missing_keys`,
   `IS DISTINCT FROM`, and `archived = FALSE`. Do not replace this with a
   whole-structure ORM `bulk_update()`.
 - `sync_app_replicas` runs in the shared quarter CronJob with
   `concurrencyPolicy: Forbid`; `quarter.schedule` controls its cadence and
-  `appReplicaSync.batchSize` controls batching. It explicitly reads and writes the
-  primary database.
+  `DRYCC_APP_REPLICA_SYNC_BATCH_SIZE` controls batching. It explicitly reads and
+  writes the primary database.
 - Admission handlers remain best-effort mirrors. Dry-run requests do not write,
   transient `DatabaseError` is logged without denying admission, and the
   observational mutate webhook uses `failurePolicy: Ignore` with
@@ -802,6 +804,7 @@ logger = logging.getLogger(__name__)
 | `DRYCC_DATABASE_ROUTERS` | unset | Comma-separated Django DB routers |
 | `DRYCC_APP_REPLICA_USAGE_TEMPLATE_PATH` | `/etc/controller/app-replica-usage-template.promql` | Historical replica Usage query |
 | `DRYCC_APP_USAGE_LOOKBACK_HOURS` | `24` | Automatic App Usage backfill window |
+| `DRYCC_APP_REPLICA_SYNC_BATCH_SIZE` | `200` | Apps per conditional replica update batch |
 
 ## Database Read/Write Splitting
 

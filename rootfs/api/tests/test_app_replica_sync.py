@@ -7,6 +7,7 @@ from django.core.cache import cache
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
+from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 
 from api.exceptions import DryccException
@@ -140,6 +141,15 @@ class AppReplicaSyncTest(DryccTestCase):
 
         self.assertEqual(
             App.objects.get(id=app_id).structure, {'web': 4, 'worker': 1})
+
+    @override_settings(DRYCC_APP_REPLICA_SYNC_BATCH_SIZE=200)
+    def test_default_batch_size_comes_from_environment(self, mock_requests):
+        with mock.patch.object(
+                Command, 'sync_app_replicas',
+                return_value=(0, 0, 0)) as sync_app_replicas:
+            call_command('sync_app_replicas')
+
+        sync_app_replicas.assert_called_once_with(200)
 
     def test_batch_size_one_writes_one_app_per_statement(self, mock_requests):
         first, second = self.app_ids

@@ -67,9 +67,6 @@ workflowManagerSecretKey: ""
 # Quarter-hour CronJob shared by Usage recovery and replica synchronization
 quarter:
   schedule: "*/15 * * * *"
-# Kubernetes replica to App.structure synchronization
-appReplicaSync:
-  batchSize: 500
 # Prefix for the imagepull secret created when using private registry
 registrySecretPrefix: "private-registry"
 # limit specs, plans config

@@ -313,7 +313,7 @@ Use these names consistently:
 | Location | Name |
 | --- | --- |
 | Management command | `sync_app_replicas` |
-| Helm values | `quarter.schedule`, `appReplicaSync.batchSize` |
+| Helm values | `quarter.schedule`; batch size through `environment` |
 | CronJob | `drycc-controller-cronjob-quarter` |
 | Template | `controller-cronjob-quarter.yaml` |
 | Logs and metrics | `app replica sync` |
@@ -334,8 +334,9 @@ creating another schedule. The quarter job:
 - uses `concurrencyPolicy: Forbid`;
 - keeps a bounded active deadline shorter than the normal interval;
 - uses the existing Controller job environment and RBAC;
-- exposes the cadence through `quarter.schedule` and the batch size through
-  `appReplicaSync.batchSize`;
+- exposes the cadence through `quarter.schedule`; the batch size comes from
+  `DRYCC_APP_REPLICA_SYNC_BATCH_SIZE` (default 200) through the Chart's existing
+  `environment` map;
 - reads and writes the primary PostgreSQL connection;
 - always renders because replica synchronization is a community feature, including
   when `workflowManagerUrl` is unset. The Usage recovery container remains harmless
@@ -369,8 +370,9 @@ resource removal.
 
 ### 9.3 Batched conditional updates
 
-Accumulate drift corrections by App. When `appReplicaSync.batchSize` Apps are
-ready, execute one parameterized `UPDATE ... FROM (VALUES ...)` statement. Each
+Accumulate drift corrections by App. When `DRYCC_APP_REPLICA_SYNC_BATCH_SIZE`
+(default 200) Apps are ready, execute one parameterized
+`UPDATE ... FROM (VALUES ...)` statement. Each
 App appears at most once per statement and its patch contains only changed ptypes.
 
 The SQL must:
@@ -430,9 +432,9 @@ Operators need to distinguish:
 - `unknown`: Kubernetes or metrics was unavailable and no zero/absence conclusion
   was made.
 
-Document `sync_app_replicas`, `quarter.schedule`/`appReplicaSync.batchSize`, the
-hourly lookback setting, explicit backfill command arguments, metrics retention
-requirement, and failure runbook.
+Document `sync_app_replicas`, `quarter.schedule`,
+`DRYCC_APP_REPLICA_SYNC_BATCH_SIZE`, the hourly lookback setting, explicit
+backfill command arguments, metrics retention requirement, and failure runbook.
 
 ## 11. Rollout
 
@@ -486,7 +488,6 @@ requirement, and failure runbook.
 ## 13. Implementation Choices Left to the Builder
 
 The builder may choose the precise helper decomposition inside the existing App
-mixins and management commands, PromQL batching details beyond the fixed
-`appReplicaSync` names, and metric/log instrumentation names, provided the
-source-of-truth, failure, idempotency, and archived-App rules above remain
-unchanged.
+mixins and management commands, PromQL batching details, and metric/log
+instrumentation names, provided the source-of-truth, failure, idempotency, and
+archived-App rules above remain unchanged.

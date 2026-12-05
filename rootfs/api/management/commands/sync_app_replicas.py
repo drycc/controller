@@ -1,6 +1,7 @@
 import json
 import logging
 
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection
 
@@ -16,11 +17,14 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument(
-            '--batch-size', type=int, default=500,
-            help='Number of App updates per conditional SQL statement.')
+            '--batch-size', type=int,
+            help='Number of App updates per SQL statement; defaults to the '
+                 'DRYCC_APP_REPLICA_SYNC_BATCH_SIZE setting.')
 
     def handle(self, *args, **options):
         batch_size = options['batch_size']
+        if batch_size is None:
+            batch_size = settings.DRYCC_APP_REPLICA_SYNC_BATCH_SIZE
         if batch_size < 1:
             raise CommandError('--batch-size must be at least 1')
         scanned, changed, failed = self.sync_app_replicas(batch_size)

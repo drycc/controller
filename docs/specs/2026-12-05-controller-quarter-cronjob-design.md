@@ -17,7 +17,7 @@ template and values key.
 - Add `sync_app_replicas` as a second container in the same CronJob.
 - Remove the standalone `controller-cronjob-usage-outbox.yaml` and
   `controller-cronjob-app-replica-sync.yaml` templates.
-- Remove the `usageOutbox.schedule` and `appReplicaSync.schedule` Chart values.
+- Remove the `usageOutbox.schedule` and `appReplicaSync` Chart values.
 - Always render the quarter CronJob because replica synchronization is a community
   feature. Usage recovery remains safe when `workflowManagerUrl` is unset.
 - Forbid concurrent runs.
@@ -61,11 +61,12 @@ template and values key.
 - Keep the container names `drycc-controller-upload-pending-usage` and
   `drycc-controller-sync-app-replicas`.
 - Run `python -u /workspace/manage.py upload_pending_usage` in the first container and
-  `python /workspace/manage.py sync_app_replicas --batch-size
-  {{ .Values.appReplicaSync.batchSize }}` in the second.
+  `python /workspace/manage.py sync_app_replicas` in the second. The command reads
+  `DRYCC_APP_REPLICA_SYNC_BATCH_SIZE` (default 200) from the Chart's existing
+  `environment` map.
 - Delete `controller-cronjob-usage-outbox.yaml`,
   `controller-cronjob-app-replica-sync.yaml`, the `usageOutbox` values block, and the
-  `appReplicaSync.schedule` value.
+  `appReplicaSync` value.
 - Remove the `usageOutbox.schedule` override from `_tests/e2e_lib.sh`.
 
 ## Verification

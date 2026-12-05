@@ -62,7 +62,7 @@ spec:
             args:
             - /bin/bash
             - -c
-            - python /workspace/manage.py sync_app_replicas --batch-size {{ .Values.appReplicaSync.batchSize }}
+            - python /workspace/manage.py sync_app_replicas
             {{- end }}
             {{- include "controller-job.envs" . | indent 12 }}
             volumeMounts:
