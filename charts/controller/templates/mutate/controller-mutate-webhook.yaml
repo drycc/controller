@@ -22,9 +22,6 @@ webhooks:
       namespace: "{{ .Release.Namespace }}"
       path: "{{ printf "/v2/mutate/%s/" ((include "common.secrets.lookup" (dict "secret" "controller-mutate-cert" "key" "key" "defaultValue" $key "context" $)) | b64dec) }}"
   failurePolicy: Fail
-  objectSelector:
-    matchLabels:
-      heritage: drycc
   rules:
   - operations: ["UPDATE"]
     apiGroups: ["batch"]
