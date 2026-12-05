@@ -719,6 +719,39 @@ logger = logging.getLogger(__name__)
   uncached permissions, avoiding extra cache-hit queries and allowing cached permissions to
   expire naturally.
 
+## App Replica Usage and Sync
+
+- `upload_app_usage` bills `limits` Usage from complete-hour
+  `Deployment.spec.replicas` maxima in VictoriaMetrics, not from
+  `App.structure` or Ready replicas. Plan remains the per-replica pricing identity.
+  The `run` ptype keeps its existing current-hour database-backed producer.
+- The periodic producer uses `DRYCC_APP_USAGE_LOOKBACK_HOURS` (default 24) and
+  optional `--start`/`--end` whole-hour timestamps to fill missing observations.
+  It uses the Plan active at the target hour, skips App hours whose `updated`
+  timestamp is later than the hour end, and never converts a missing metric into
+  zero. Existing Usage identities are skipped; conflicting payloads are logged
+  and never rewritten.
+- `sync_app_replicas` owns only the K8s-to-DB replica mirror. It reads
+  `Deployment.spec.replicas` for known `App.structure` ptypes, skips archived Apps,
+  treats missing Deployments or failed reads as unknown rather than zero, and
+  never adds orphan ptypes.
+- Replica updates are compared in Python and then batched at
+  `appReplicaSync.batchSize` (default 500). Each App appears once in a
+  parameterized `UPDATE ... FROM (VALUES ...)` JSONB patch guarded by
+  `structure @> expected`, `NOT structure ?| missing_keys`,
+  `IS DISTINCT FROM`, and `archived = FALSE`. Do not replace this with a
+  whole-structure ORM `bulk_update()`.
+- The `appReplicaSync` CronJob runs `7,22,37,52 * * * *` by default with
+  `concurrencyPolicy: Forbid`; the schedule is Helm-configurable. It explicitly
+  reads and writes the primary database.
+- Admission handlers remain best-effort mirrors. Dry-run requests do not write,
+  transient `DatabaseError` is logged without denying admission, and the
+  observational mutate webhook uses `failurePolicy: Ignore` with
+  `sideEffects: NoneOnDryRun`.
+- `load_db_state_to_k8s` remains the DB-to-K8s backstop and owns managed HPA repair
+  through `App.sync_autoscale()`. It raises `CommandError` when any deployment or
+  autoscale repair fails. `sync_app_replicas` must not take over HPA creation.
+
 ## Dependencies
 
 - Django 5.2.x
@@ -745,6 +778,8 @@ logger = logging.getLogger(__name__)
 | `DRYCC_RESOURCE_QUOTA_TEMPLATE_PATH` | `/etc/controller/resource-quota-template.json` | ResourceQuota template file |
 | `DRYCC_DATABASE_REPLICA_URL` | unset | Optional replica DB connection string |
 | `DRYCC_DATABASE_ROUTERS` | unset | Comma-separated Django DB routers |
+| `DRYCC_APP_REPLICA_USAGE_TEMPLATE_PATH` | `/etc/controller/app-replica-usage-template.promql` | Historical replica Usage query |
+| `DRYCC_APP_USAGE_LOOKBACK_HOURS` | `24` | Automatic App Usage backfill window |
 
 ## Database Read/Write Splitting
 
@@ -762,6 +797,8 @@ logger = logging.getLogger(__name__)
   `DRYCC_DATABASE_ROUTERS=api.routers.DefaultReplicaRouter`, so the hourly/daily
   CronJobs (full-table usage scans, `load_db_state_to_k8s`) read from the replica
   while API, Celery, metric, and mutate workloads always use the primary.
+  `sync_app_replicas` uses the job environment but explicitly reads and writes the
+  primary because a stale replica would overwrite the replica mirror.
 - The specialized env helpers (`controller-job.envs`, `controller-api.envs`,
   `controller-metric.envs`, `controller-mutate.envs`) already include
   `controller.envs`. Reference only the specialized helper — including both emits a

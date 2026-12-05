@@ -67,6 +67,10 @@ workflowManagerSecretKey: ""
 # Usage outbox recovery CronJob configuration
 usageOutbox:
   schedule: "*/5 * * * *"
+# Kubernetes replica to App.structure synchronization
+appReplicaSync:
+  schedule: "7,22,37,52 * * * *"
+  batchSize: 500
 # Prefix for the imagepull secret created when using private registry
 registrySecretPrefix: "private-registry"
 # limit specs, plans config
