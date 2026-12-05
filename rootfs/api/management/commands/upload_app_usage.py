@@ -1,4 +1,5 @@
 import logging
+import math
 import random
 from datetime import datetime, timedelta, timezone as dt_timezone
 
@@ -69,48 +70,63 @@ class Command(BaseCommand):
         return range(current_hour - lookback * HOUR, current_hour, HOUR), current_hour
 
     def _process_replica_hours(self, hours):
+        hours = list(hours)
         apps = list(App.objects.using('default').all())
         if not apps:
             return False
 
+        latest = max(hours, default=None)
         failed = False
         for hour in hours:
             try:
-                if self._process_replica_hour(hour, apps):
+                if self._process_replica_hour(hour, apps, hour == latest):
                     failed = True
             except Exception:
                 logger.exception('App replica Usage failed for hour %s', hour)
                 failed = True
         return failed
 
-    def _process_replica_hour(self, hour, apps):
+    def _process_replica_hour(self, hour, apps, reconcile_existing=False):
         hour_end = datetime.fromtimestamp(hour + HOUR, tz=dt_timezone.utc)
         candidates, failed = self._replica_candidates(hour, hour_end, apps)
         if not candidates:
             return failed
 
-        missing = self._missing_candidates(candidates)
-        if not missing:
+        if reconcile_existing:
+            to_observe = self._group_candidates(candidates)
+        else:
+            to_observe = self._missing_candidates(candidates)
+        if not to_observe:
             return failed
 
-        apps_by_namespace = {
-            app.id: (app, config, ptypes)
-            for app, config, ptypes in missing.values()
-        }
-        try:
-            items = async_to_sync(monitor.query_app_replica_usage)(
-                list(apps_by_namespace), hour, hour + HOUR)
-        except Exception:
-            logger.exception('App replica metrics unavailable for hour %s', hour)
-            return True
-
-        events, events_failed = self._replica_events(
-            hour, apps_by_namespace, items)
+        events = []
+        events_failed = False
+        for batch in self._chunks(to_observe.items(), 1000):
+            apps_by_namespace = {
+                app.id: (app, config, ptypes)
+                for _, (app, config, ptypes) in batch
+            }
+            try:
+                items = async_to_sync(monitor.query_app_replica_usage)(
+                    list(apps_by_namespace), hour, hour + HOUR)
+            except Exception:
+                logger.exception('App replica metrics unavailable for hour %s', hour)
+                events_failed = True
+                continue
+            batch_events, batch_failed = self._replica_events(
+                hour, apps_by_namespace, items)
+            events.extend(batch_events)
+            events_failed = events_failed or batch_failed
         if self._enqueue_events(events):
             events_failed = True
         return failed or events_failed
 
     def _replica_candidates(self, hour, hour_end, apps):
+        configs = {}
+        for config in Config.objects.using('default').filter(
+                app__in=apps, created__lte=hour_end).order_by(
+                    'app_id', '-created'):
+            configs.setdefault(config.app_id, config)
         candidates = {}
         failed = False
         for app in apps:
@@ -119,18 +135,19 @@ class Command(BaseCommand):
                     'Skipping app %s replica Usage for hour %s: app attribution changed',
                     app.id, hour)
                 continue
-            ptypes = [ptype for ptype in app.structure if ptype != PTYPE_RUN]
+            config = configs.get(app.pk)
+            if config is None:
+                continue
+            ptypes = [ptype for ptype in config.limits if ptype != PTYPE_RUN]
             if not ptypes:
                 continue
             try:
-                config = Config.objects.using('default').filter(
-                    app=app, created__lte=hour_end).latest()
                 placeholder = app.to_usage(
                     hour, config=config,
                     replicas={ptype: 0 for ptype in ptypes},
                     ptypes=set(ptypes),
                 )
-            except (Config.DoesNotExist, DryccException, ValueError):
+            except (DryccException, ValueError):
                 logger.exception(
                     'Cannot build app %s replica Usage for hour %s', app.id, hour)
                 failed = True
@@ -139,6 +156,13 @@ class Command(BaseCommand):
                 candidates[event['identifier']] = (
                     app, config, event['kwargs']['ptype'])
         return candidates, failed
+
+    @staticmethod
+    def _group_candidates(candidates):
+        grouped = {}
+        for app, config, ptype in candidates.values():
+            grouped.setdefault(app.pk, (app, config, set()))[2].add(ptype)
+        return grouped
 
     @staticmethod
     def _missing_candidates(candidates):
@@ -151,7 +175,7 @@ class Command(BaseCommand):
         return missing
 
     def _replica_events(self, hour, apps_by_namespace, items):
-        observed = self._observed_replicas(items)
+        observed = self._observed_replicas(items, hour)
         events = []
         failed = False
         for namespace, (app, config, ptypes) in apps_by_namespace.items():
@@ -171,15 +195,19 @@ class Command(BaseCommand):
         return events, failed
 
     @staticmethod
-    def _observed_replicas(items):
+    def _observed_replicas(items, hour):
         observed = {}
         for item in items:
             try:
                 namespace = item['metric']['namespace']
                 deployment = item['metric']['deployment']
-                replicas = int(float(item['value'][1]))
-                if replicas < 0:
-                    raise ValueError('replica count must be non-negative')
+                timestamp = int(float(item['value'][0]))
+                value = float(item['value'][1])
+                if not math.isfinite(value) or not value.is_integer() or value < 0:
+                    raise ValueError('replica count must be a non-negative integer')
+                if timestamp < hour or timestamp > hour + HOUR:
+                    raise ValueError('metric timestamp is outside the target hour')
+                replicas = int(value)
             except (KeyError, IndexError, TypeError, ValueError):
                 logger.exception('Invalid app replica metric: %r', item)
                 continue
@@ -191,8 +219,15 @@ class Command(BaseCommand):
         events = []
         for app in App.objects.using('default').all():
             if PTYPE_RUN in app.structure:
-                events.extend(app.to_usage(current_hour, ptypes={PTYPE_RUN}))
+                config = Config.objects.using('default').filter(app=app).latest()
+                events.extend(app.to_usage(
+                    current_hour, config=config, ptypes={PTYPE_RUN}))
         return self._enqueue_events(events)
+
+    @staticmethod
+    def _chunks(values, size):
+        values = list(values)
+        return (values[index:index + size] for index in range(0, len(values), size))
 
     def _enqueue_events(self, events):
         failed = False

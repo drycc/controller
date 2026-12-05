@@ -9,7 +9,7 @@ from django.db import transaction
 from api.exceptions import ServiceUnavailable
 from api.models.app import App
 from api.tests import adapter, DryccTransactionTestCase
-from scheduler import KubeHTTPException
+from scheduler import KubeException, KubeHTTPException
 
 User = get_user_model()
 
@@ -215,6 +215,18 @@ class TestAppSettings(DryccTransactionTestCase):
 
         response = app.scheduler.hpa.get(app_id, name, ignore_exception=True)
         self.assertEqual(response.status_code, 404)
+
+    def test_sync_autoscale_translates_kubernetes_failure(self, mock_requests):
+        app_id = self.create_app()
+        app = App.objects.get(id=app_id)
+        scheduler = mock.Mock()
+        scheduler.hpa.get.side_effect = KubeException('connection failed')
+
+        with mock.patch.object(
+                App, 'scheduler', new_callable=mock.PropertyMock,
+                return_value=scheduler), \
+                self.assertRaises(ServiceUnavailable):
+            app.sync_autoscale()
 
     def test_sync_autoscale_accepts_already_absent_hpa(self, mock_requests):
         app_id = self.create_app()

@@ -1,7 +1,7 @@
 # App Replica Usage and State Sync Design
 
 **Date:** 2026-12-05  
-**Status:** Implemented; focused suite 218 tests and full flake8 passed
+**Status:** Implemented; focused suite 227 tests and full suite 879 tests passed
 
 ## 1. Intent
 
@@ -197,14 +197,17 @@ a current App/ptype is logged and not assigned invented billing identity.
 
 For a run at UTC hour boundary `stop`:
 
-- Query `[stop - 3600, stop)`.
+- Evaluate the instant query at `time=stop` so `max_over_time` covers
+  `[stop - 3600, stop)` rather than the wall-clock execution time.
+- Reject metric samples whose returned timestamp falls outside that hour.
 - Set the Usage event timestamp to `stop - 3600`, matching network/volume
   complete-hour conventions.
 - Emit one `limits`/`number` event per observed App, ptype, and Plan with the
   maximum `spec.replicas` sample in that hour.
-- Obtain the Plan active at the target hour from Config history. Plan changes and
-  real-time keyed gauge events retain their existing semantics; this work does
-  not introduce time-weighted Plan pricing.
+- Obtain the Plan and ptype set active at the target hour from Config history.
+  Apps with no Config at that hour predate their first deployment and are skipped.
+  Plan changes and real-time keyed gauge events retain their existing semantics;
+  this work does not introduce time-weighted Plan pricing.
 - Keep existing real-time gauge events. The hourly-maximum consumer rule makes
   them additional observations, not additive deltas.
 
@@ -224,6 +227,10 @@ No new checkpoint model is required for this iteration:
   Workspace, Plan, type, unit, ptype, and hour material.
 - Use existing `UsageOutbox` rows to skip already enrolled periodic identities and
   enqueue only missing observations.
+- Re-observe the latest complete hour even when its identities exist so a changed
+  maximum is logged as an immutable conflict. Older missing hours are the recovery
+  priority; a late correction older than the latest complete hour requires the
+  explicit adjustment flow.
 - Redelivery continues through the existing outbox recovery CronJob.
 - Kubernetes CronJob missed-schedule catch-up is not relied upon; the producer's
   lookback owns Usage recovery.
@@ -233,8 +240,10 @@ is recoverable. Backfill must not exceed available metrics retention. Automatic
 lookback uses the Plan active at the target hour. It skips an hour and raises an
 exception when `App.updated` is later than the target hour boundary, because this
 iteration has no historical Workspace snapshot with which to prove attribution
-unchanged. Operators resolve those Plan/Workspace changes through explicit manual
-adjustment rather than moving historical Usage to a current identity.
+unchanged. The daily `load_db_state_to_k8s.save_apps()` provisioning pass preserves
+`App.updated` so its maintenance save cannot permanently exclude an hour from
+lookback retry. Operators resolve real Plan/Workspace changes through explicit
+manual adjustment rather than moving historical Usage to a current identity.
 
 Explicit manual backfill may extend beyond the local delivered-outbox retention
 when the events remain within VictoriaMetrics retention. At that point local
@@ -388,6 +397,9 @@ concurrent changes to other ptypes. Use a JSONB partial patch.
 - Include `archived=False` in replica updates. Archived Apps intentionally have
   zero actual workloads while retaining their pre-archive `App.structure`; the
   command must not overwrite it with zero.
+- Convert Kubernetes HTTP/connection errors per App so one namespace failure does
+  not abort the batch. Drift-correction logs include App, ptype, old, and new
+  values; HPA repair logs identify the failing ptype.
 - `run` Jobs are not Deployments and are not included in this replica sync command.
   Their existing Usage/lifecycle semantics are unchanged.
 - Equal values produce no database write. Successful no-drift passes are quiet

@@ -20,6 +20,14 @@ class Command(BaseCommand):
     to k8s.
     """
 
+    @staticmethod
+    def _save_app(app):
+        updated = app.updated
+        app.save()
+        if app.updated != updated:
+            App.objects.filter(pk=app.pk).update(updated=updated)
+            app.updated = updated
+
     def _deploy(self, app):
         try:
             app.state_to_k8s()
@@ -68,7 +76,7 @@ class Command(BaseCommand):
         """Saves important Django data models to the database."""
         for app in App.objects.filter(archived=False):
             try:
-                app.save()
+                self._save_app(app)
                 app.config_set.latest().save()
                 tls = app.tls_set.latest()
                 tls.refresh_issuer_to_k8s()

@@ -33,8 +33,9 @@ class AppReplicaUsageQueryTest(SimpleTestCase):
         self.assertIn('namespace=~"app-one"', params['query'])
         self.assertIn('[3600s]', params['query'])
         self.assertIn('kube_deployment_spec_replicas', params['query'])
-        self.assertEqual(params['start'], 100)
-        self.assertEqual(params['end'], 3700)
+        self.assertEqual(params['time'], 3700)
+        self.assertNotIn('start', params)
+        self.assertNotIn('end', params)
 
     @override_settings(
         DRYCC_VICTORIAMETRICS_URL='http://victoriametrics.example.test',

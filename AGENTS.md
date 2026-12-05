@@ -727,14 +727,21 @@ logger = logging.getLogger(__name__)
   The `run` ptype keeps its existing current-hour database-backed producer.
 - The periodic producer uses `DRYCC_APP_USAGE_LOOKBACK_HOURS` (default 24) and
   optional `--start`/`--end` whole-hour timestamps to fill missing observations.
-  It uses the Plan active at the target hour, skips App hours whose `updated`
-  timestamp is later than the hour end, and never converts a missing metric into
-  zero. Existing Usage identities are skipped; conflicting payloads are logged
-  and never rewritten.
+  It evaluates the instant query at the target hour end, uses the Plan and ptype
+  set from the Config active at that hour, and never converts a missing metric into
+  zero. Apps without a Config at the target hour predate their first deployment
+  and are skipped.
+- `load_db_state_to_k8s.save_apps()` preserves the App `updated` marker around its
+  provisioning save so the conservative attribution guard does not permanently
+  skip the previous hour during later lookback retries.
+- Missing hourly identities are skipped. The latest complete hour is observed even
+  when its identity exists so a changed maximum is logged as an immutable conflict;
+  never rewrite the old payload.
 - `sync_app_replicas` owns only the K8s-to-DB replica mirror. It reads
   `Deployment.spec.replicas` for known `App.structure` ptypes, skips archived Apps,
   treats missing Deployments or failed reads as unknown rather than zero, and
-  never adds orphan ptypes.
+  never adds orphan ptypes. Kubernetes errors are converted and isolated per App;
+  drift corrections log App, ptype, old, and new values.
 - Replica updates are compared in Python and then batched at
   `appReplicaSync.batchSize` (default 500). Each App appears once in a
   parameterized `UPDATE ... FROM (VALUES ...)` JSONB patch guarded by

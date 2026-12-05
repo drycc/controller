@@ -1,4 +1,5 @@
 import requests_mock
+from datetime import timedelta
 from unittest import mock
 
 from django.core.cache import cache
@@ -220,6 +221,21 @@ class AppArchiveTest(DryccTestCase):
         synced_ids = [call.args[0].id for call in sync_autoscale.call_args_list]
         self.assertIn(active_id, synced_ids)
         self.assertNotIn(archived_id, synced_ids)
+
+    def test_save_apps_preserves_app_updated_marker(self, mock_requests):
+        app_id = self.create_app(workspace=self.workspace_id)
+        app = App.objects.get(id=app_id)
+        updated = app.updated
+
+        def bump(instance, *args, **kwargs):
+            instance.updated = updated + timedelta(seconds=1)
+            App.objects.filter(pk=instance.pk).update(updated=instance.updated)
+
+        with mock.patch.object(App, 'save', autospec=True, side_effect=bump):
+            Command()._save_app(app)
+
+        app.refresh_from_db()
+        self.assertEqual(app.updated, updated)
 
     def test_load_db_state_reports_autoscale_failure(self, mock_requests):
         self.create_app(workspace=self.workspace_id)

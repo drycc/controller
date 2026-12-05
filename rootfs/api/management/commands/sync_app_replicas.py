@@ -6,6 +6,7 @@ from django.db import connection
 
 from api.exceptions import DryccException
 from api.models.app import App
+from scheduler import KubeException
 
 logger = logging.getLogger(__name__)
 
@@ -41,11 +42,15 @@ class Command(BaseCommand):
             try:
                 changes = self._collect_changes(
                     app.structure, self._deployment_items(app))
-            except (DryccException, KeyError, TypeError, ValueError):
+            except (DryccException, KubeException, KeyError, TypeError, ValueError):
                 logger.exception('App replica read failed for %s', app.id)
                 failed += 1
                 continue
             if changes:
+                for ptype, (old, new) in changes.items():
+                    logger.info(
+                        'app replica sync app=%s ptype=%s old=%s new=%s',
+                        app.id, ptype, old, new)
                 updates.append(self._update_row(app, changes))
             if len(updates) >= batch_size:
                 changed += self._flush_updates(updates)
@@ -56,8 +61,12 @@ class Command(BaseCommand):
 
     @staticmethod
     def _deployment_items(app):
-        response = app.scheduler.deployment.get(
-            app.id, labels={'heritage': 'drycc'})
+        try:
+            response = app.scheduler.deployment.get(
+                app.id, labels={'heritage': 'drycc'}, ignore_exception=True)
+        except KubeException as error:
+            raise DryccException(
+                'get Deployments for {} failed: {}'.format(app.id, error)) from error
         if response.status_code != 200:
             data = response.json()
             raise DryccException(

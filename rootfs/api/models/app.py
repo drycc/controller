@@ -1406,8 +1406,8 @@ class AutoscaleMixin(AppBaseMixin):
                 self.scheduler.hpa.update(
                     self.id, name, app_type=proc_type, target=target, **autoscale
                 )
-        except KubeHTTPException as e:
-            if e.response.status_code == 404:
+        except KubeException as e:
+            if isinstance(e, KubeHTTPException) and e.response.status_code == 404:
                 self.scheduler.hpa.create(
                     self.id, name, app_type=proc_type, target=target, **autoscale
                 )
@@ -1417,7 +1417,16 @@ class AutoscaleMixin(AppBaseMixin):
     def sync_autoscale(self):
         """Repair configured HPAs and remove managed HPAs no longer configured."""
         desired = self.appsettings_set.latest().autoscale
-        response = self.scheduler.hpa.get(self.id, labels={'heritage': 'drycc'})
+        managed = self._managed_hpas()
+        self._sync_desired_hpas(desired)
+        self._remove_stale_hpas(desired, managed)
+
+    def _managed_hpas(self):
+        try:
+            response = self.scheduler.hpa.get(self.id, labels={'heritage': 'drycc'})
+        except KubeException as e:
+            raise ServiceUnavailable(
+                f'Could not get HPAs for App {self.id}: {e}') from e
         if response.status_code != 200:
             raise ServiceUnavailable(
                 f'Could not get HPAs for App {self.id}')
@@ -1426,16 +1435,27 @@ class AutoscaleMixin(AppBaseMixin):
             ptype = hpa.get('metadata', {}).get('labels', {}).get('type')
             if ptype:
                 managed[ptype] = hpa['metadata']['name']
+        return managed
+
+    def _sync_desired_hpas(self, desired):
         for ptype, scale in desired.items():
-            self.autoscale(ptype, scale)
+            try:
+                self.autoscale(ptype, scale)
+            except Exception:
+                logger.exception(
+                    'Failed to sync autoscale for app %s ptype %s', self.id, ptype)
+                raise
+
+    def _remove_stale_hpas(self, desired, managed):
         for ptype, name in managed.items():
             if ptype in desired:
                 continue
             try:
                 self.scheduler.hpa.delete(self.id, name)
-            except KubeHTTPException as e:
-                if e.response.status_code != 404:
-                    raise ServiceUnavailable(str(e)) from e
+            except KubeException as e:
+                if isinstance(e, KubeHTTPException) and e.response.status_code == 404:
+                    continue
+                raise ServiceUnavailable(str(e)) from e
 
 
 class UsageMixin(AppBaseMixin):

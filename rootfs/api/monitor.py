@@ -107,4 +107,4 @@ async def query_app_replica_usage(namespaces: Iterator[str], start: int, stop: i
         "namespaces": "|".join(namespaces),
         "duration": f"{stop-start}s"
     }))
-    return await query_prom(url, {"query": promql, "start": start, "end": stop})
+    return await query_prom(url, {"query": promql, "time": stop})

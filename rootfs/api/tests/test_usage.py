@@ -17,6 +17,7 @@ from django.utils import timezone as django_timezone
 
 from api import signals
 from api.exceptions import DryccException
+from api.management.commands.load_db_state_to_k8s import Command as LoadDbStateCommand
 from api.management.commands.upload_app_usage import Command as UploadAppUsageCommand
 from api.models.app import App
 from api.models.config import Config
@@ -646,6 +647,77 @@ class AppReplicaUsageCommandTest(DryccTestCase):
         self.assertEqual(row.payload['name'], 'historical-web')
         self.assertEqual(row.payload['timestamp'], int(self.hour_start.timestamp()))
         self.assertEqual(row.payload['kwargs'], {'ptype': 'web'})
+
+    def test_historical_ptypes_come_from_config_not_current_structure(self, mock_requests):
+        self.prepare_app(
+            {'web': 2},
+            {'web': 'standard-web', 'worker': 'standard-worker'},
+        )
+
+        self.call_upload([
+            self.metric('web', 2),
+            self.metric('worker', 5),
+        ])
+
+        rows = {
+            row.payload['kwargs']['ptype']: row.payload['usage']
+            for row in UsageOutbox.objects.all()
+        }
+        self.assertEqual(rows, {'web': 2, 'worker': 5})
+
+    def test_latest_hour_changed_maximum_is_reported_as_conflict(self, mock_requests):
+        self.prepare_app({'web': 1}, {'web': 'standard-web'})
+        existing = build_usage_event(
+            app_id=self.app.uuid,
+            workspace=self.app.workspace_id,
+            name='standard-web',
+            type='limits',
+            unit='number',
+            usage=3,
+            kwargs={'ptype': 'web'},
+            timestamp=self.hour_start.timestamp(),
+        )
+        UsageOutbox.objects.create(
+            identifier=existing['identifier'],
+            payload=existing,
+            available_at=django_timezone.now(),
+        )
+        module = 'api.management.commands.upload_app_usage'
+
+        with mock.patch(f'{module}.logger.error') as log_error, \
+                self.assertRaises(CommandError):
+            self.call_upload([self.metric('web', 8)])
+
+        log_error.assert_called()
+        self.assertIn('conflict', log_error.call_args.args[0].lower())
+
+    def test_daily_save_apps_does_not_block_previous_hour(self, mock_requests):
+        self.prepare_app({'web': 1}, {'web': 'standard-web'})
+        app = App.objects.get(pk=self.app.pk)
+        updated = app.updated
+
+        def bump(instance, *args, **kwargs):
+            instance.updated = updated + timedelta(seconds=1)
+            App.objects.filter(pk=instance.pk).update(updated=instance.updated)
+
+        with mock.patch.object(App, 'save', autospec=True, side_effect=bump):
+            LoadDbStateCommand()._save_app(app)
+
+        self.call_upload([self.metric('web', 2)])
+
+        self.assertEqual(UsageOutbox.objects.get().payload['usage'], 2)
+
+    def test_app_before_first_config_is_skipped(self, mock_requests):
+        App.objects.filter(pk=self.app.pk).update(
+            structure={'web': 1},
+            updated=self.hour_start + timedelta(minutes=30),
+        )
+        Config.objects.filter(app=self.app).delete()
+
+        query = self.call_upload([])
+
+        query.assert_not_awaited()
+        self.assertEqual(UsageOutbox.objects.count(), 0)
 
     def test_zero_observation_is_reported(self, mock_requests):
         self.prepare_app({'web': 1}, {'web': 'standard-web'})
