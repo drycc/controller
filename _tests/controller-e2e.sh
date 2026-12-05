@@ -66,6 +66,7 @@ scenario_install() {
   kubectl -n drycc get serviceaccount drycc-controller > /dev/null
   kubectl get clusterrole drycc:drycc-controller > /dev/null
   kubectl get clusterrolebinding drycc:drycc-controller > /dev/null
+  python3 "$SCRIPT_DIR/e2e_client.py" install
 }
 scenario_auth() {
   python3 "$SCRIPT_DIR/e2e_client.py" auth

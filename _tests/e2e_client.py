@@ -381,6 +381,28 @@ def scenario(name):
     return register
 
 
+@scenario("install")
+def install():
+    cronjobs = kubectl_json("cronjobs", None, "drycc")["items"]
+    overrides = []
+    for cronjob in cronjobs:
+        pod_spec = cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+        containers = pod_spec.get("initContainers", []) + pod_spec.get("containers", [])
+        for container in containers:
+            for variable in container.get("env", []):
+                assert not (
+                    variable.get("name") == "DRYCC_DATABASE_ROUTERS"
+                    and variable.get("value") == ""
+                ), (cronjob["metadata"]["name"], container["name"])
+            command = container.get("command", []) + container.get("args", [])
+            if any("DRYCC_DATABASE_ROUTERS=''" in argument for argument in command):
+                overrides.append((cronjob["metadata"]["name"], container["name"]))
+    assert overrides == [(
+        "drycc-controller-cronjob-daily",
+        "drycc-controller-load-db-state-to-k8s",
+    )], overrides
+
+
 @scenario("auth")
 def auth():
     api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
@@ -652,22 +674,84 @@ def usage_outbox():
 def reconcile():
     api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
     app = prepare_deployed_app(api, "e2e-reconcile")
+
+    # No HPA exists yet, so nothing else can correct this direct scale operation.
+    run_kubectl("scale", "deployment", f"{app}-web", "-n", app, "--replicas=2")
+    wait_app_structure(api, app, "web", 2, timeout=120)
+    updated = api.get(f"/v2/apps/{app}")["updated"]
+
+    def run_daily_reconcile():
+        run_manage_command("load_db_state_to_k8s")
+        assert api.get(f"/v2/apps/{app}")["updated"] == updated
+
+    run_daily_reconcile()
+    assert deployment_replicas(app, "web") == 2
+
+    run_kubectl("-n", app, "delete", "deployment", f"{app}-web")
+    run_daily_reconcile()
+    wait_deployment_replicas(app, "web", 2, timeout=180)
+    run_kubectl("-n", app, "delete", "httproute", app)
+    run_daily_reconcile()
+    wait_until(lambda: kubectl_json("httproute", app, app), 180)
+
     api.post(f"/v2/apps/{app}/settings", {
         "autoscale": {"web": {"min": 1, "max": 3, "cpu_percent": 50}}})
     wait_hpa(app, "web", 1, 3, timeout=120)
     run_kubectl("-n", app, "delete", "hpa", f"{app}-web")
-    run_manage_command("load_db_state_to_k8s")
+    run_daily_reconcile()
     wait_hpa(app, "web", 1, 3, timeout=180)
-    run_kubectl("-n", app, "delete", "deployment", f"{app}-web")
-    run_manage_command("load_db_state_to_k8s")
-    wait_deployment_replicas(app, "web", 1, timeout=180)
-    run_kubectl("-n", app, "delete", "httproute", app)
-    run_manage_command("load_db_state_to_k8s")
-    wait_until(lambda: kubectl_json("httproute", app, app), 180)
+
+    behavior = {
+        "scaleUp": {
+            "selectPolicy": "Max",
+            "stabilizationWindowSeconds": 30,
+            "policies": [{"type": "Percent", "value": 50, "periodSeconds": 60}],
+        },
+        "scaleDown": {
+            "selectPolicy": "Min",
+            "stabilizationWindowSeconds": 120,
+            "policies": [{"type": "Pods", "value": 1, "periodSeconds": 60}],
+        },
+    }
+    archive = json.dumps(
+        {"spec": {"behavior": {"scaleUp": behavior["scaleUp"]}}},
+        separators=(",", ":"))
+    run_kubectl(
+        "-n", app, "patch", "horizontalpodautoscalers.v2.autoscaling", f"{app}-web",
+        "--type=merge", "-p", json.dumps({
+            "metadata": {
+                "annotations": {
+                    "drycc.cc/archive": archive,
+                    "e2e.drycc.cc/preserved": "annotation",
+                },
+                "labels": {"e2e.drycc.cc/preserved": "label"},
+            },
+            "spec": {"maxReplicas": 5, "behavior": behavior},
+        }))
+    run_daily_reconcile()
+    hpa = wait_hpa(app, "web", 1, 3, timeout=180)
+    assert hpa["apiVersion"] == "autoscaling/v2"
+    assert hpa["spec"]["behavior"] == behavior
+    assert hpa["metadata"]["annotations"]["drycc.cc/archive"] == archive
+    assert hpa["metadata"]["annotations"]["e2e.drycc.cc/preserved"] == "annotation"
+    assert hpa["metadata"]["labels"]["e2e.drycc.cc/preserved"] == "label"
+
+    # Remove synthetic archive state before exercising the real archive lifecycle.
+    run_kubectl(
+        "-n", app, "patch", "horizontalpodautoscalers.v2.autoscaling", f"{app}-web",
+        "--type=merge", "-p", json.dumps({
+            "metadata": {"annotations": {"drycc.cc/archive": None}},
+            "spec": {"behavior": None},
+        }))
     api.post(f"/v2/apps/{app}/archive")
+    archived_hpa = kubectl_json("hpa", f"{app}-web", app)
+    assert "drycc.cc/archive" in archived_hpa["metadata"]["annotations"]
     run_kubectl("-n", app, "delete", "deployment", f"{app}-web")
     run_manage_command("load_db_state_to_k8s")
     assert_resource_absent("deployment", f"{app}-web", app)
+    current_hpa = kubectl_json("hpa", f"{app}-web", app)
+    assert current_hpa["spec"]["behavior"] == archived_hpa["spec"]["behavior"]
+    assert current_hpa["metadata"]["annotations"] == archived_hpa["metadata"]["annotations"]
     delete_if_exists(api, app)
 
 
