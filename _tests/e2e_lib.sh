@@ -102,6 +102,7 @@ preload_images() {
 }
 
 build_and_load() {
+  # shellcheck disable=SC2153  # VERSION is exported by controller-e2e.sh
   local image="$DEV_REGISTRY/drycc/controller:$VERSION"
   local archive="$E2E_TMP/controller-image-$CLUSTER.tar"
   log "build controller image $image"

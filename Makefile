@@ -46,7 +46,7 @@ commit-hook:
 full-clean: check-podman
 	podman images -q $(IMAGE_PREFIX)/$(COMPONENT) | xargs podman rmi -f
 
-test: test-style test-unit test-functional
+test: test-style test-unit
 
 test-style: podman-build-test
 	podman run -v ${CURDIR}:/test -w /test/rootfs ${IMAGE}.test /test/rootfs/bin/test-style
@@ -55,14 +55,16 @@ test-style: podman-build-test
 test-unit: podman-build-test
 	podman run -v ${CURDIR}:/test -w /test/rootfs ${IMAGE}.test /test/rootfs/bin/test-unit
 
-test-functional:
-	@echo "Implement functional tests in _tests directory"
+test-e2e:
+	PROFILE=core _tests/controller-e2e.sh
 
-test-integration:
-	@echo "Check https://github.com/drycc/workflow-e2e for the complete integration test suite"
+test-e2e-extended:
+	PROFILE=extended _tests/controller-e2e.sh
+
+test-functional: test-e2e
 
 upload-coverage:
 	$(eval CI_ENV := $(shell curl -s https://codecov.io/env | bash))
 	podman run --rm ${CI_ENV} -v ${CURDIR}:/test -w /test/rootfs -e CODECOV_TOKEN=${CODECOV_TOKEN} ${IMAGE}.test /test/rootfs/bin/upload-coverage
 
-.PHONY: check-kubectl check-podman build podman-build podman-build-test deploy clean commit-hook full-clean test test-style test-unit test-functional test-integration upload-coverage
+.PHONY: check-kubectl check-podman build podman-build podman-build-test deploy clean commit-hook full-clean test test-style test-unit test-e2e test-e2e-extended test-functional upload-coverage

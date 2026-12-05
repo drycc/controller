@@ -1,0 +1,35 @@
+# Controller E2E: kind cluster, real Kubernetes, real PostgreSQL/Valkey.
+labels:
+  type: exec
+  platform: linux/amd64
+
+steps:
+- name: e2e-smoke
+  image: bash
+  commands:
+  - PROFILE=core _tests/controller-e2e.sh
+  environment: &e2e-env
+    CODENAME:
+      from_secret: codename
+    DEV_REGISTRY:
+      from_secret: dev_registry
+  when: &e2e-when
+    event:
+    - pull_request
+    - push
+    - tag
+    - cron
+
+- name: e2e-extended
+  image: bash
+  commands:
+  - PROFILE=extended _tests/controller-e2e.sh
+  environment: *e2e-env
+  when:
+    event:
+    - push
+    - tag
+    - cron
+
+depends_on:
+- test-linux
