@@ -162,22 +162,30 @@ install_controller() {
     kubectl -n drycc delete job drycc-controller-job-upgrade \
       --ignore-not-found --wait=true > /dev/null
   fi
-  helm upgrade --install drycc-controller "$REPO_ROOT/charts/controller" \
-    --namespace drycc --create-namespace \
-    -f "$SCRIPT_DIR/values.yaml" \
-    --set imageRegistry="$DEV_REGISTRY" --set imageOrg=drycc \
-    --set imageTag="$VERSION" --set imagePullPolicy=IfNotPresent \
-    --set appImagePullPolicy=IfNotPresent \
-    --set appGatewayClass=e2e \
-    --set databaseUrl="postgres://postgres:postgres@postgres.drycc.svc:5432/controller" \
-    --set databaseReplicaUrl="postgres://postgres:postgres@postgres.drycc.svc:5432/controller" \
-    --set valkeyUrl="redis://valkey.drycc.svc:6379/0" \
-    --set database.enabled=false --set valkey.enabled=false \
-    --set passport.enabled=false --set victoriametrics.enabled=false \
-    --set registry.enabled=true \
-    --set environment.DRYCC_CONTROLLER_THROTTLE_RATES_USER=10000/min \
-    --set environment.DRYCC_CONTROLLER_THROTTLE_RATES_ANON=10000/min \
+  local helm_args=(
+    upgrade --install drycc-controller "$REPO_ROOT/charts/controller"
+    --namespace drycc --create-namespace
+    -f "$SCRIPT_DIR/values.yaml"
+    --set imageRegistry="$DEV_REGISTRY" --set imageOrg=drycc
+    --set imageTag="$VERSION" --set imagePullPolicy=IfNotPresent
+    --set appImagePullPolicy=IfNotPresent
+    --set appGatewayClass=e2e
+    --set databaseUrl="postgres://postgres:postgres@postgres.drycc.svc:5432/controller"
+    --set databaseReplicaUrl="postgres://postgres:postgres@postgres.drycc.svc:5432/controller"
+    --set valkeyUrl="redis://valkey.drycc.svc:6379/0"
+    --set database.enabled=false --set valkey.enabled=false
+    --set passport.enabled=false --set victoriametrics.enabled=false
+    --set registry.enabled=true
+    --set environment.DRYCC_CONTROLLER_THROTTLE_RATES_USER=10000/min
+    --set environment.DRYCC_CONTROLLER_THROTTLE_RATES_ANON=10000/min
     --wait --timeout 600s
+  )
+  helm "${helm_args[@]}"
+  if ! kubectl get mutatingwebhookconfiguration drycc-controller-mutate \
+    > /dev/null 2>&1; then
+    warn "mutate webhook missing after upgrade; forcing recreation"
+    helm "${helm_args[@]}" --force
+  fi
   # ConfigMap-only changes (templates, throttle rates) do not roll Pods.
   kubectl -n drycc rollout restart deployment/drycc-controller-api \
     deployment/drycc-controller-celery deployment/drycc-controller-metric \
@@ -259,12 +267,13 @@ cleanup() {
     kill "$PORT_FORWARD_PID" 2> /dev/null
     PORT_FORWARD_PID=
   fi
-  if [ -n "${CLUSTER:-}" ] && command -v kubectl > /dev/null 2>&1; then
-    # The mutate webhook uses failurePolicy: Fail; remove it before namespaces.
-    kubectl delete mutatingwebhookconfiguration "${CLUSTER}-controller-mutate" --ignore-not-found > /dev/null 2>&1
-    kubectl delete mutatingwebhookconfiguration drycc-controller-mutate --ignore-not-found > /dev/null 2>&1
-  fi
   if [ "${E2E_KEEP:-0}" != "1" ] && [ "${E2E_REUSE:-0}" != "1" ] && [ -n "${CLUSTER:-}" ]; then
+    # The mutate webhook uses failurePolicy: Fail; remove it before deleting
+    # the cluster so namespace teardown cannot block on a missing mutate Pod.
+    if command -v kubectl > /dev/null 2>&1; then
+      kubectl delete mutatingwebhookconfiguration "${CLUSTER}-controller-mutate" --ignore-not-found > /dev/null 2>&1
+      kubectl delete mutatingwebhookconfiguration drycc-controller-mutate --ignore-not-found > /dev/null 2>&1
+    fi
     kind delete cluster --name "$CLUSTER" --kubeconfig "${KUBECONFIG:-}" 2> /dev/null
     [ -n "${KUBECONFIG:-}" ] && rm -f "$KUBECONFIG"
   fi

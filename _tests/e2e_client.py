@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -226,6 +227,42 @@ def wait_app_structure(api, app, ptype, replicas, timeout):
     return wait_until(matches, timeout)
 
 
+def create_run_job(app, name, seconds=5):
+    manifest = {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+            "name": name,
+            "namespace": app,
+            "labels": {"heritage": "drycc", "type": "run"},
+        },
+        "spec": {
+            "template": {
+                "metadata": {"labels": {"heritage": "drycc", "type": "run"}},
+                "spec": {
+                    "restartPolicy": "Never",
+                    "containers": [{
+                        "name": "run",
+                        "image": env("E2E_SAMPLE_IMAGE"),
+                        "command": ["sh", "-c", f"sleep {seconds}"],
+                        "resources": {
+                            "limits": {"cpu": "100m", "memory": "128Mi"},
+                        },
+                    }],
+                },
+            },
+        },
+    }
+    with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False) as manifest_file:
+        json.dump(manifest, manifest_file)
+        path = manifest_file.name
+    try:
+        run_kubectl("apply", "-f", path)
+    finally:
+        os.unlink(path)
+
+
 def assert_workload(app, version):
     kubectl_json("deployment", f"{app}-web", app)
     kubectl_json("service", app, app)
@@ -307,6 +344,17 @@ def deploy_scale():
         "autoscale": {"web": {"min": 1, "max": 3, "cpu_percent": 50}}})
     wait_hpa(app, "web", timeout=120)
     wait_app_structure(api, app, "web", 2, timeout=60)
+
+
+@scenario("admission")
+def admission():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    app = prepare_deployed_app(api, "e2e-admission")
+    run_kubectl("scale", "deployment", f"{app}-web", "-n", app, "--replicas=3")
+    wait_app_structure(api, app, "web", 3, timeout=120)
+    create_run_job(app, "e2e-run", seconds=5)
+    wait_app_structure(api, app, "run", 1, timeout=120)
+    wait_app_structure(api, app, "run", 0, timeout=120)
 
 
 def main():
