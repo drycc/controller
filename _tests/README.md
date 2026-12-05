@@ -33,8 +33,9 @@ _tests/controller-e2e.sh --list | grep -qx install
 
 - `core` (default): install, auth, app lifecycle, deploy/scale, admission,
   archive, and resource quota. This is the PR gate.
-- `extended`: adds networking, NFS and OSS/CSI volumes, usage outbox, and
-  `load_db_state_to_k8s` reconciliation. Runs on main, tags, and nightly.
+- `extended`: adds networking, NFS and OSS/CSI volumes, usage outbox,
+  reconciliation, replica synchronization, and orphan Namespace cleanup. Runs on main,
+  tags, and nightly.
 
 ## Make targets
 
@@ -67,7 +68,7 @@ Core: `install`, `auth`, `app-lifecycle`, `deploy-scale`, `admission`,
 `archive`, `resource-quota`.
 
 Extended: `networking`, `volumes-nfs`, `volumes-oss`, `usage-outbox`,
-`reconcile`, `sync-replicas`.
+`reconcile`, `sync-replicas`, `namespace-cleanup`.
 
 ## Environment
 
@@ -112,5 +113,4 @@ Extended: `networking`, `volumes-nfs`, `volumes-oss`, `usage-outbox`,
 On failure the script prints the `drycc` Pods, events, webhook configuration,
 and the artifact directory. `E2E_KEEP=1` preserves everything for debugging.
 
-The full extended profile (all 12 scenarios, including both OSS backends on
-release tags) passed against a reused kind cluster on 2026-12-05.
+The extended profile includes 14 scenarios, including both OSS backends on release tags.

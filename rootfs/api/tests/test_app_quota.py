@@ -281,7 +281,12 @@ class AppResourceQuotaTest(DryccTestCase):
         self.assertTrue(App.objects.filter(pk=self.app.pk).exists())
 
     def test_workspace_app_limit_lock_failure(self, mock_requests):
-        with mock.patch('api.models.app.CacheLock.acquire', return_value=False):
+        def fail_quota_lock(lock):
+            return not lock.key.startswith('workspace:app-quota:')
+
+        with mock.patch(
+                'api.models.app.AdvisoryLock.acquire', autospec=True,
+                side_effect=fail_quota_lock):
             with self.settings(DRYCC_WORKSPACE_MAX_APPS=2):
                 with self.assertRaises(ServiceUnavailable):
                     App.objects.create(id='quotaapp02', workspace=self.workspace)
@@ -313,7 +318,8 @@ class AppWorkspaceLimitConcurrencyTest(DryccTransactionTestCase):
                 connection.close()
 
         with self.settings(DRYCC_WORKSPACE_MAX_APPS=limit):
-            with mock.patch.object(App, 'create', autospec=True, return_value=None):
+            with mock.patch.object(App, 'create', autospec=True, return_value=None), \
+                    mock.patch.object(App, '_namespace_exists', return_value=False):
                 with ThreadPoolExecutor(max_workers=attempts) as executor:
                     results = list(executor.map(create, range(attempts)))
 

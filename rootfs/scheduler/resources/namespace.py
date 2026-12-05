@@ -1,5 +1,6 @@
-from scheduler.resources import Resource
 import copy
+
+from scheduler.resources import Resource
 
 
 class Namespace(Resource):
@@ -30,6 +31,11 @@ class Namespace(Resource):
         self._raise_for_status(
             response, ignore_exception, 'create Namespace "{}"', name, expected_status=201)
         return response
+
+    def patch(self, name, ignore_exception=False, **kwargs):
+        manifest = kwargs.pop('manifest', {})
+        url = self._resource_url(None, 'namespaces', name)
+        return self._merge_patch(url, manifest, ignore_exception, 'patch Namespace "{}"', name)
 
     def delete(self, name, ignore_exception=False, **kwargs):
         url = self._resource_url(None, 'namespaces', name)

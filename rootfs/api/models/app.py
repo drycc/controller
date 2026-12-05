@@ -30,13 +30,13 @@ from datetime import datetime, timezone
 
 from docker import auth as docker_auth
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 from django.template import Template, Context
 from django.db.models import F, Func, Value, JSONField
 from django.contrib.auth import get_user_model
 from rest_framework.exceptions import ValidationError
 
-from api.locks import CacheLock, DeployLock
+from api.locks import AdvisoryLock, CacheLock, DeployLock
 from api.utils import (
     apply_tasks,
     get_httpclient,
@@ -142,7 +142,43 @@ class AppBaseMixin:
 class LifecycleMixin(AppBaseMixin):
     """Mixin for App lifecycle operations: create, restart."""
 
-    def create(self, *args, **kwargs):
+    def _namespace_exists(self):
+        try:
+            response = self.scheduler.ns.get(self.id)
+        except KubeHTTPException as e:
+            if e.response.status_code == 404:
+                return False
+            raise ServiceUnavailable("Could not get the Namespace in Kubernetes") from e
+        except KubeException as e:
+            raise ServiceUnavailable("Could not get the Namespace in Kubernetes") from e
+        if response.status_code == 404:
+            return False
+        if response.status_code != 200:
+            raise ServiceUnavailable("Could not get the Namespace in Kubernetes")
+        return True
+
+    def _raise_namespace_conflict(self):
+        err = "{} already exists as a namespace in this kuberenetes setup".format(self.id)
+        self.log(err, logging.INFO)
+        raise AlreadyExists(err)
+
+    def _ensure_namespace(self, creating):
+        self.log(f"creating Namespace {self.id} and services", level=logging.DEBUG)
+        if self._namespace_exists():
+            if creating:
+                self._raise_namespace_conflict()
+            return
+        try:
+            self.scheduler.ns.create(self.id)
+        except KubeHTTPException as e:
+            if e.response.status_code == 409:
+                self._raise_namespace_conflict()
+            raise ServiceUnavailable("Could not create the Namespace in Kubernetes") from e
+        except KubeException as e:
+            raise ServiceUnavailable("Could not create the Namespace in Kubernetes") from e
+        self._namespace_created = creating
+
+    def create(self, *args, creating=False, **kwargs):
         """
         Create application with initial config, settings, release, domain and k8s resources.
         """
@@ -152,15 +188,7 @@ class LifecycleMixin(AppBaseMixin):
         except Release.DoesNotExist:
             Release.objects.create(version=1, app=self, config=cfg, build=None)
 
-        namespace = self.id
-        self.log("creating Namespace {} and services".format(namespace), level=logging.DEBUG)
-        try:
-            self.scheduler.ns.get(namespace)
-        except KubeException:
-            try:
-                self.scheduler.ns.create(namespace)
-            except KubeException as e:
-                raise ServiceUnavailable("Could not create the Namespace in Kubernetes") from e
+        self._ensure_namespace(creating)
         self._create_resource_quota()
         self._create_network_policy()
         try:
@@ -170,12 +198,34 @@ class LifecycleMixin(AppBaseMixin):
         try:
             self.tls_set.latest()
         except TLS.DoesNotExist:
-            TLS.objects.create(app=self)
+            tls = TLS(app=self)
+            tls.save(refresh=False)
+            self.refresh_networking(issuer=True, certificate=True, gateways=True, routes=True)
+
+    def _patch_namespace_workspace(self, workspace_id):
+        metadata = {'drycc.cc/workspace': workspace_id}
+        try:
+            self.scheduler.ns.patch(self.id, manifest={
+                'metadata': {'labels': metadata, 'annotations': metadata},
+            })
+        except KubeException as e:
+            raise ServiceUnavailable("Could not patch the Namespace in Kubernetes") from e
 
     def transfer_to(self, workspace):
         """Move the app to another workspace and reprovision its managed resources."""
-        self.workspace = workspace
-        self.save()
+        with transaction.atomic():
+            previous_workspace = App.objects.select_for_update().get(pk=self.pk).workspace
+            self.workspace = workspace
+            try:
+                self.save()
+                self._patch_namespace_workspace(workspace.id)
+            except Exception:
+                self.workspace = previous_workspace
+                try:
+                    self._patch_namespace_workspace(previous_workspace.id)
+                except Exception:
+                    logger.exception('Workspace transfer compensation failed for %s', self.id)
+                raise
 
     def restart(self, **kwargs):
         """Restart deployments with the kubectl rollout api."""
@@ -1550,6 +1600,7 @@ class App(
     """
 
     RESOURCE_QUOTA_NAME = 'drycc-app'
+    APP_LABEL = 'drycc.cc/app'
 
     id = models.SlugField(max_length=63, unique=True, null=True, validators=[validate_app_id])
     uid = models.PositiveIntegerField(unique=True, editable=False)
@@ -1561,55 +1612,103 @@ class App(
         verbose_name = "Application"
         ordering = ["id"]
 
-    def _acquire_workspace_app_quota_lock(self):
+    @staticmethod
+    def creation_lock(app_id):
+        return AdvisoryLock(f'app:create:{app_id}')
+
+    @staticmethod
+    def is_controller_app_namespace(manifest):
+        metadata = manifest.get('metadata', {})
+        labels = metadata.get('labels', {})
+        annotations = metadata.get('annotations', {})
+        return bool(metadata.get('name')) and (
+            labels.get('heritage') == 'drycc'
+            and labels.get(App.APP_LABEL) == metadata['name']
+            and annotations.get('app.kubernetes.io/managed-by') == 'drycc'
+        )
+
+    def _enforce_workspace_app_quota(self):
         max_apps = settings.DRYCC_WORKSPACE_MAX_APPS
         if max_apps == 0:
-            return None
+            return
         if not self._state.adding:
             previous_workspace_id = App.objects.filter(pk=self.pk).values_list(
                 'workspace_id', flat=True).first()
             if previous_workspace_id == self.workspace_id:
-                return None
-        lock = CacheLock(f'workspace:app-quota:{self.workspace_id}')
+                return
+        lock = AdvisoryLock(f'workspace:app-quota:{self.workspace_id}')
         if not lock.acquire():
             raise ServiceUnavailable(
                 f'Could not acquire App quota lock for Workspace {self.workspace_id}')
+        if App.objects.filter(workspace_id=self.workspace_id).count() >= max_apps:
+            raise Conflict(
+                f'Workspace {self.workspace_id} cannot contain more than {max_apps} apps')
+
+    def _rollback_create(self):
+        if not self._app_created:
+            return
+        from api.models.usage import UsageOutbox
         try:
-            if App.objects.filter(workspace_id=self.workspace_id).count() >= max_apps:
-                raise Conflict(
-                    f'Workspace {self.workspace_id} cannot contain more than {max_apps} apps')
+            with transaction.atomic():
+                UsageOutbox.objects.filter(payload__app_id=str(self.pk)).delete()
+                App.objects.filter(pk=self.pk).delete()
         except Exception:
-            lock.release()
-            raise
-        return lock
+            logger.exception('App creation database compensation failed for %s', self.id)
+            return
+        if self._namespace_created:
+            self._cleanup_created_namespace()
+
+    def _cleanup_created_namespace(self):
+        try:
+            response = self.scheduler.ns.get(self.id)
+        except KubeHTTPException as e:
+            if e.response.status_code == 404:
+                return
+            logger.exception('Namespace cleanup failed for %s', self.id)
+            return
+        except Exception:
+            logger.exception('Namespace cleanup failed for %s', self.id)
+            return
+        try:
+            if not self.is_controller_app_namespace(response.json()):
+                logger.error(
+                    'Namespace cleanup skipped for %s: identity metadata mismatch', self.id)
+                return
+            self.scheduler.ns.delete(self.id)
+        except Exception:
+            logger.exception('Namespace cleanup failed for %s', self.id)
+
+    def _save_and_create(self, creating, *args, **kwargs):
+        with transaction.atomic():
+            if creating:
+                if not self.creation_lock(self.id).acquire():
+                    raise ServiceUnavailable(f'Could not acquire creation lock for App {self.id}')
+                if App.objects.filter(id=self.id).exists():
+                    raise AlreadyExists(f'Application {self.id} already exists')
+                if self._namespace_exists():
+                    self._raise_namespace_conflict()
+            if not self.uid:
+                self.uid = get_next_uid(App)
+            self._enforce_workspace_app_quota()
+            application = super().save(**kwargs)
+            self._app_created = creating
+            self.create(*args, creating=creating, **kwargs)
+        return application
 
     def save(self, *args, **kwargs):
+        creating = self._state.adding
         if not self.id:
             self.id = generate_app_name()
             while App.objects.filter(id=self.id).exists():
                 self.id = generate_app_name()
+        self._app_created = False
+        self._namespace_created = False
         try:
-            self.release_set.latest()
-        except Release.DoesNotExist:
-            try:
-                if self.scheduler.ns.get(self.id).status_code == 200:
-                    err = "{} already exists as a namespace in this kuberenetes setup".format(
-                        self.id
-                    )
-                    self.log(err, logging.INFO)
-                    raise AlreadyExists(err)
-            except KubeHTTPException:
-                pass
-        if not self.uid:
-            self.uid = get_next_uid(App)
-        quota_lock = self._acquire_workspace_app_quota_lock()
-        try:
-            application = super().save(**kwargs)
-        finally:
-            if quota_lock is not None:
-                quota_lock.release()
-        self.create(*args, **kwargs)
-        return application
+            return self._save_and_create(creating, *args, **kwargs)
+        except Exception:
+            if creating:
+                self._rollback_create()
+            raise
 
     def delete(self, *args, **kwargs):
         from api.models.addon import AddonInstance

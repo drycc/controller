@@ -43,7 +43,7 @@ if ! command -v docker > /dev/null 2>&1 && command -v podman > /dev/null 2>&1; t
 fi
 
 CORE_SCENARIOS=(install auth app-lifecycle deploy-scale admission archive resource-quota)
-EXTENDED_SCENARIOS=(networking volumes-nfs volumes-oss usage-outbox reconcile sync-replicas)
+EXTENDED_SCENARIOS=(networking volumes-nfs volumes-oss usage-outbox reconcile sync-replicas namespace-cleanup)
 
 scenario_install() {
   kubectl -n drycc rollout status deployment/drycc-controller-api --timeout=300s
@@ -63,6 +63,11 @@ scenario_install() {
   kubectl -n drycc get cronjob drycc-controller-cronjob-quarter \
     -o jsonpath='{.spec.jobTemplate.spec.template.spec.containers[*].name}' \
     | grep -q 'drycc-controller-sync-app-replicas'
+  [ "$(kubectl -n drycc get cronjob drycc-controller-cronjob-daily \
+    -o jsonpath='{.spec.schedule}')" = "0 1 * * *" ]
+  kubectl -n drycc get cronjob drycc-controller-cronjob-daily \
+    -o jsonpath='{.spec.jobTemplate.spec.template.spec.containers[*].name}' \
+    | grep -q 'drycc-controller-cleanup-app-namespaces'
   kubectl -n drycc get serviceaccount drycc-controller > /dev/null
   kubectl get clusterrole drycc:drycc-controller > /dev/null
   kubectl get clusterrolebinding drycc:drycc-controller > /dev/null
@@ -105,6 +110,10 @@ scenario_sync_replicas() {
   python3 "$SCRIPT_DIR/e2e_client.py" sync-replicas
 }
 
+scenario_namespace_cleanup() {
+  python3 "$SCRIPT_DIR/e2e_client.py" namespace-cleanup
+}
+
 selected_scenarios() {
   local all=("${CORE_SCENARIOS[@]}")
   if [ "$PROFILE" = "extended" ]; then
@@ -138,7 +147,7 @@ main() {
   fi
 
   trap cleanup EXIT
-  trap 'dump_diagnostics' ERR
+  trap 'status=$?; dump_diagnostics; exit "$status"' ERR
   local scenario
   while IFS= read -r scenario; do
     if ! declare -F "scenario_${scenario//-/_}" > /dev/null; then

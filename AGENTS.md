@@ -732,6 +732,34 @@ logger = logging.getLogger(__name__)
 - Configurable via `WORKSPACE_NAMESPACE_PREFIX` env var
 - Use `workspace.namespace` for all K8s namespace references
 
+## App Namespace Lifecycle
+
+- App Namespaces reuse the existing identity metadata: labels `heritage=drycc` and
+  `drycc.cc/app=<app-id>`, plus annotation `app.kubernetes.io/managed-by=drycc`. Do not add a
+  parallel Namespace-type label. The App label value must equal the Namespace name before
+  creation compensation or orphan cleanup may delete it.
+- Initial App creation uses `App.creation_lock(app_id)` (`app:create:<app-id>`) to serialize
+  same-name workers with orphan cleanup. Creation and Workspace-quota locks are PostgreSQL
+  transaction-level advisory locks (`AdvisoryLock`), so they cannot expire mid-transaction and
+  are released by the outermost commit, rollback, or connection termination. Existing App saves
+  and reconciliation never run creation delete compensation.
+- Check App and Namespace conflicts before inserting a new App. Only a successful Namespace
+  create grants cleanup ownership; create conflicts and uncertain outcomes never fall back to
+  name-only deletion. Initial database writes are atomic. Initial TLS networking is refreshed
+  explicitly inside that orchestration with the signal callback suppressed, so a nested outer
+  transaction cannot move the failure beyond the compensation boundary.
+- `App.transfer_to()` holds the App row lock while it saves and merge-patches the Namespace's
+  `drycc.cc/workspace` label and annotation, preserving unrelated metadata and serializing
+  concurrent transfers. Transfer failures roll back the previous Workspace and never delete
+  the Namespace.
+- `cleanup_app_namespaces` lists only `heritage=drycc` Namespaces with `drycc.cc/app` present,
+  revalidates identity metadata under the creation lock, and reads App existence from the
+  primary database. It performs no database writes and never initializes missing model rows.
+  Run it as `drycc-controller-cleanup-app-namespaces` in the existing daily CronJob.
+- The `app-lifecycle` E2E scenario covers Workspace transfer metadata. The extended
+  `namespace-cleanup` scenario covers orphan deletion and retention of active or invalidly
+  identified Namespaces.
+
 ## App Archive
 
 - `App.archived` is the API request-guard state. `NamespaceArchiver` in

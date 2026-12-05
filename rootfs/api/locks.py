@@ -4,11 +4,29 @@ import uuid
 
 from django.core.cache import cache, caches
 from django.core.cache.backends.redis import RedisCache
+from django.db import connection
 
 
 def _get_redis_cache():
     backend = caches['default']
     return backend if isinstance(backend, RedisCache) else None
+
+
+class AdvisoryLock:
+    """A name-keyed PostgreSQL lock released with the outermost transaction."""
+
+    def __init__(self, key):
+        self.key = key
+
+    def acquire(self, blocking=True):
+        if not connection.in_atomic_block:
+            raise RuntimeError('AdvisoryLock requires an active transaction')
+        function = 'pg_advisory_xact_lock' if blocking else 'pg_try_advisory_xact_lock'
+        with connection.cursor() as cursor:
+            cursor.execute(f'SELECT {function}(hashtext(%s))', [self.key])
+            if blocking:
+                return True
+            return cursor.fetchone()[0]
 
 
 class CacheLock(object):

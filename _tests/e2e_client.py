@@ -396,14 +396,34 @@ def app_lifecycle():
     api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
     app = "e2e-lifecycle"
     workspace = workspace_name(app)
+    target_workspace = "e2etarget"
     ensure_workspace(api, workspace)
+    ensure_workspace(api, target_workspace)
     delete_if_exists(api, app)
     body = create_app(api, app, workspace)
     assert body["id"] == app
-    kubectl_json("namespace", app)
+    namespace = kubectl_json("namespace", app)
+    assert namespace["metadata"]["labels"]["drycc.cc/workspace"] == workspace
+    assert namespace["metadata"]["annotations"]["drycc.cc/workspace"] == workspace
     assert kubectl_json("resourcequota", "drycc-app", app)
     assert kubectl_json("networkpolicy", None, app)["items"]
-    api.patch(f"/v2/apps/{app}", {"workspace": workspace})
+
+    run_kubectl("label", "namespace", app, "e2e.drycc.cc/custom=keep")
+    run_kubectl("annotate", "namespace", app, "e2e.drycc.cc/custom=keep")
+    api.patch(f"/v2/apps/{app}", {"workspace": target_workspace})
+    assert api.get(f"/v2/apps/{app}")["workspace"] == target_workspace
+    namespace = kubectl_json("namespace", app)
+    labels = namespace["metadata"]["labels"]
+    annotations = namespace["metadata"]["annotations"]
+    assert labels["drycc.cc/workspace"] == target_workspace
+    assert annotations["drycc.cc/workspace"] == target_workspace
+    assert labels["e2e.drycc.cc/custom"] == "keep"
+    assert annotations["e2e.drycc.cc/custom"] == "keep"
+    assert labels["heritage"] == "drycc"
+    assert labels["drycc.cc/app"] == app
+    assert annotations["app.kubernetes.io/managed-by"] == "drycc"
+
+    api.patch(f"/v2/apps/{app}", {"workspace": target_workspace})
     delete_app(api, app)
     wait_namespace_gone(app, 120)
 
@@ -693,6 +713,47 @@ def sync_replicas():
     finally:
         set_quarter_cron_suspended(False)
         delete_if_exists(api, app)
+
+
+@scenario("namespace-cleanup")
+def namespace_cleanup():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    active = "e2e-ns-active"
+    orphan = "e2e-ns-orphan"
+    unmanaged = "e2e-ns-unmanaged"
+    no_managed_by = "e2e-ns-no-managed"
+    mismatched = "e2e-ns-mismatch"
+    raw_namespaces = (orphan, unmanaged, no_managed_by, mismatched)
+    ensure_workspace(api, workspace_name(active))
+    delete_if_exists(api, active)
+    try:
+        for name in raw_namespaces:
+            run_kubectl(
+                "delete", "namespace", name, "--ignore-not-found", "--wait=false")
+        create_app(api, active, workspace_name(active))
+        for name in raw_namespaces:
+            run_kubectl("create", "namespace", name)
+
+        for name in (orphan, no_managed_by, mismatched):
+            run_kubectl("label", "namespace", name, "heritage=drycc")
+        run_kubectl("label", "namespace", orphan, f"drycc.cc/app={orphan}")
+        run_kubectl("label", "namespace", no_managed_by, f"drycc.cc/app={no_managed_by}")
+        run_kubectl("label", "namespace", mismatched, "drycc.cc/app=e2e-other-owner")
+        run_kubectl(
+            "annotate", "namespace", orphan, "app.kubernetes.io/managed-by=drycc")
+        run_kubectl(
+            "annotate", "namespace", mismatched, "app.kubernetes.io/managed-by=drycc")
+
+        output = run_manage_command("cleanup_app_namespaces")
+        assert "failed=0" in output, output
+        wait_namespace_gone(orphan, 120)
+        for name in (active, unmanaged, no_managed_by, mismatched):
+            kubectl_json("namespace", name)
+    finally:
+        delete_if_exists(api, active)
+        for name in raw_namespaces:
+            run_kubectl(
+                "delete", "namespace", name, "--ignore-not-found", "--wait=false")
 
 
 def main():

@@ -120,7 +120,8 @@ class TLS(UuidAuditedModel):
             self.scheduler.certificate.delete(namespace, name, ignore_exception=True)
 
     @transaction.atomic
-    def save(self, *args, **kwargs):
+    def save(self, *args, refresh=True, **kwargs):
+        self._refresh_networking = refresh
         self._check_previous_tls_settings()
         super(TLS, self).save(*args, **kwargs)
 
