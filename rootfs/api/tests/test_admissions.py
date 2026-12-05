@@ -63,3 +63,15 @@ class AdmissionsTest(DryccTransactionTestCase):
                 self.assertEqual(handler.handle(request), True)
                 app = App.objects.get(id=app_id)
                 self.assertEqual(app.structure.get(ptype, 0), scale)
+
+    def test_scale_handler_ignores_missing_selector(self, requests_mock):
+        app_id = self.create_app("myapp")
+        before = App.objects.get(id=app_id).structure
+        with open(os.path.join(TEST_ROOT, "admissions", "deployment_scale.json")) as f:
+            request = json.loads(f.read())["request"]
+        request["object"].pop("status", None)
+        request["oldObject"].pop("status", None)
+        handler = admissions.DeploymentsScaleHandler()
+        self.assertTrue(handler.detect(request))
+        self.assertTrue(handler.handle(request))
+        self.assertEqual(App.objects.get(id=app_id).structure, before)
