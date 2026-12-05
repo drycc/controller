@@ -518,7 +518,7 @@ def volumes_oss():
             "server": "http://drycc-storage.drycc.svc:9000",
             "access_key": env("E2E_STORAGE_ACCESS_KEY"),
             "secret_key": env("E2E_STORAGE_SECRET_KEY"),
-            "backend": "mountpoint", "path_style": True,
+            "backend": env("E2E_OSS_BACKEND", "mountpoint"), "path_style": True,
         }},
     })
     find_pv_for_claim(app, "objects")

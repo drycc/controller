@@ -68,8 +68,29 @@ Extended: `networking`, `volumes-nfs`, `volumes-oss`, `usage-outbox`,
 | `DEV_REGISTRY` | `registry.drycc.cc` | Registry for the built image |
 | `CODENAME` | `trixie` | Base image codename |
 | `VERSION` | current short SHA | Image tag |
+| `BACKEND` | `mountpoint` | OSS CSI backend (`mountpoint` or `geesefs`) |
+
+## Known limitations
+
+- The suite uses the Controller's production settings but installs PostgreSQL,
+  Valkey, Gateway API/cert-manager CRDs, and a lightweight Quickwit stub in the
+  cluster. It does not install Envoy Gateway, so Gateway/Route objects are
+  asserted for API acceptance, not live traffic.
+- Certificate issuance is not required; the networking scenario asserts Issuer
+  and Certificate objects.
+- The usage profile installs a Passport/Manager stub. The storage CSI mount Pod
+  carries keys in environment variables; the credential assertion covers the PV,
+  logs, and the mount Pod command/args, which is Controller's boundary.
+- App cascade deletion does not remove cluster-scoped volume PVs. The test
+  cleanup removes PVs whose `claimRef` names the scenario App so reruns bind
+  cleanly.
+- Changed image tags or install-time values require deleting the upgrade Job and
+  reinstalling; see the design.
 
 ## Failure artifacts
 
 On failure the script prints the `drycc` Pods, events, webhook configuration,
 and the artifact directory. `E2E_KEEP=1` preserves everything for debugging.
+
+The full extended profile (all 12 scenarios, including both OSS backends on
+release tags) passed against a reused kind cluster on 2026-12-05.

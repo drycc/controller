@@ -31,5 +31,14 @@ steps:
     - tag
     - cron
 
+- name: e2e-oss-geesefs
+  image: bash
+  commands:
+  - PROFILE=extended E2E_ONLY=volumes-oss BACKEND=geesefs _tests/controller-e2e.sh
+  environment: *e2e-env
+  when:
+    event:
+    - tag
+
 depends_on:
 - test-linux

@@ -213,6 +213,10 @@ install_controller() {
   kubectl -n drycc rollout status deployment/drycc-controller-celery --timeout=300s
   kubectl -n drycc rollout status deployment/drycc-controller-metric --timeout=300s
   kubectl -n drycc rollout status deployment/drycc-controller-mutate --timeout=300s
+  # The webhook uses failurePolicy: Fail; wait for its Service endpoints so an
+  # early scale request cannot race the mutate Pod becoming reachable.
+  wait_for 120 bash -c \
+    'kubectl -n drycc get endpoints drycc-controller-mutate -o jsonpath="{.subsets[*].addresses[*].ip}" 2>/dev/null | grep -q .'
 }
 
 install_usage_stub() {
@@ -374,12 +378,26 @@ print(token.key)
 }
 
 prepare_test_access() {
+  wait_for_webhook
   start_port_forward
   DRYCC_TOKEN=$(seed_user)
   if [ -z "$DRYCC_TOKEN" ]; then
     fail "failed to seed a Controller API token"
   fi
   export DRYCC_TOKEN
+}
+
+wait_for_webhook() {
+  log "probe mutate webhook"
+  kubectl create namespace e2e-webhook-probe --dry-run=client -o yaml | kubectl apply -f - > /dev/null
+  kubectl -n e2e-webhook-probe create deployment probe \
+    --image=docker.io/library/busybox:1.37 --replicas=1 \
+    -- sh -c 'sleep 3600' > /dev/null 2>&1 || true
+  if ! wait_for 180 bash -c \
+    'kubectl -n e2e-webhook-probe scale deployment probe --replicas=2 >/dev/null 2>&1'; then
+    fail "mutate webhook did not become callable"
+  fi
+  kubectl delete namespace e2e-webhook-probe --wait=false > /dev/null 2>&1
 }
 
 dump_diagnostics() {

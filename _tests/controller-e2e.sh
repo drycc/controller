@@ -24,7 +24,9 @@ DEV_REGISTRY=${DEV_REGISTRY:-registry.drycc.cc}
 CODENAME=${CODENAME:-trixie}
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 VERSION=${VERSION:-git-$(git -C "$REPO_ROOT" rev-parse --short HEAD 2> /dev/null || echo local)}
+BACKEND=${BACKEND:-mountpoint}
 export DEV_REGISTRY CODENAME VERSION
+export E2E_OSS_BACKEND="$BACKEND"
 
 if [ "${E2E_REUSE:-0}" = "1" ]; then
   CLUSTER=${CLUSTER:-drycc-controller-e2e-dev}
