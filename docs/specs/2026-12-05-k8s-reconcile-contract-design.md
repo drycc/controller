@@ -2,8 +2,8 @@
 
 ## Intent
 
-`load_db_state_to_k8s` currently uses model `save()` calls to trigger Kubernetes
-writes. This couples recovery to database timestamps, signals, compensation and
+Before this change, `load_db_state_to_k8s` used model `save()` calls to trigger
+Kubernetes writes. This coupled recovery to database timestamps, signals, compensation and
 stale model instances. Replace that implicit behavior with explicit, idempotent
 DB-to-Kubernetes reconciliation while preserving normal business writes.
 

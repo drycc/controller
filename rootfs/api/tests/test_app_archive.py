@@ -8,12 +8,14 @@ from django.contrib.auth import get_user_model
 from django.test import override_settings
 from rest_framework.exceptions import PermissionDenied
 
-from api.exceptions import AlreadyExists, Conflict, ServiceUnavailable
+from api.exceptions import AlreadyExists, Conflict, DryccException, ServiceUnavailable
 from api.management.commands.load_db_state_to_k8s import Command
 from api.models.app import App
 from api.models.build import Build
 from api.models.certificate import Certificate
+from api.models.config import Config
 from api.models.domain import Domain
+from api.models.gateway import Gateway, Route
 from api.models.release import Release
 from api.models.service import Service
 from api.models.volume import Volume
@@ -38,6 +40,25 @@ class AppArchiveTest(DryccTestCase):
 
     def tearDown(self):
         cache.clear()
+
+    def _create_web_recovery_release(self, name):
+        app = App.objects.get(id=self.create_app(name))
+        App.objects.filter(pk=app.pk).update(structure={'web': 1})
+        app.structure = {'web': 1}
+        build = Build.objects.create(
+            app=app, image='autotest/example', stack='heroku-18', sha='a' * 40,
+            procfile={'web': 'node server.js'})
+        release = Release.objects.create(
+            version=2, app=app, config=app.config_set.latest(), build=build)
+        return app, release
+
+    def _missing_deployment_scheduler(self):
+        response = mock.Mock(status_code=404)
+        response.json.return_value = {'message': 'not found'}
+        scheduler = mock.Mock()
+        scheduler.deployment.get.return_value = response
+        scheduler.deployment.in_progress.return_value = (False, False)
+        return scheduler
 
     def test_archive_and_unarchive_app(self, mock_requests):
         app_id = self.create_app(workspace=self.workspace_id)
@@ -394,6 +415,9 @@ class AppArchiveTest(DryccTestCase):
             mock.patch.object(App, '_ensure_infrastructure_to_k8s', autospec=True),
             mock.patch.object(App, 'refresh_networking', autospec=True),
             mock.patch.object(App, 'sync_autoscale', autospec=True),
+            mock.patch.object(
+                App, 'create', autospec=True,
+                side_effect=AssertionError('reconciliation initialized App')),
             mock.patch.object(App, '_deploy', autospec=True) as deploy,
             mock.patch.object(
                 App, '_merge_structure', autospec=True,
@@ -404,6 +428,120 @@ class AppArchiveTest(DryccTestCase):
         deploy.assert_called_once()
         self.assertEqual(app.structure, structure)
         self.assertEqual(App.objects.get(pk=app.pk).structure, structure)
+
+    def test_reconcile_missing_deployment_rejects_missing_limit_without_writes(
+            self, mock_requests):
+        app, release = self._create_web_recovery_release('reconcile-missing-limit')
+        config = release.config
+        limits = {ptype: plan for ptype, plan in config.limits.items() if ptype != 'web'}
+        Config.objects.filter(pk=config.pk).update(limits=limits)
+        config.refresh_from_db()
+        before = (dict(config.limits), config.updated)
+        scheduler = self._missing_deployment_scheduler()
+
+        with (
+            mock.patch.object(
+                App, 'scheduler', new_callable=mock.PropertyMock, return_value=scheduler),
+            mock.patch.object(App, '_ensure_infrastructure_to_k8s', autospec=True),
+            mock.patch.object(App, 'refresh_networking', autospec=True),
+            mock.patch.object(App, 'sync_autoscale', autospec=True) as autoscale,
+            mock.patch.object(App, 'verify_http_health', autospec=True),
+            mock.patch.object(Service, 'reconcile_to_k8s', autospec=True),
+            mock.patch.object(Gateway, 'refresh_to_k8s', autospec=True),
+            mock.patch.object(Route, 'refresh_to_k8s', autospec=True),
+            self.assertRaises(DryccException) as raised,
+        ):
+            app.reconcile_to_k8s()
+
+        self.assertIn('web', str(raised.exception))
+        autoscale.assert_called_once()
+        scheduler.deploy.assert_not_called()
+        config.refresh_from_db()
+        self.assertEqual((config.limits, config.updated), before)
+
+    def test_reconcile_missing_web_deployment_does_not_create_default_networking(
+            self, mock_requests):
+        app, _ = self._create_web_recovery_release('reconcile-no-default-networking')
+        scheduler = self._missing_deployment_scheduler()
+
+        with (
+            mock.patch.object(
+                App, 'scheduler', new_callable=mock.PropertyMock, return_value=scheduler),
+            mock.patch.object(App, 'verify_http_health', autospec=True),
+            mock.patch.object(Service, 'reconcile_to_k8s', autospec=True),
+            mock.patch.object(Gateway, 'refresh_to_k8s', autospec=True),
+            mock.patch.object(Route, 'refresh_to_k8s', autospec=True),
+        ):
+            self.assertIsNone(app.state_to_k8s())
+
+        scheduler.deploy.assert_called_once()
+        self.assertEqual(
+            (
+                Service.objects.filter(app=app, name=app.id).count(),
+                Gateway.objects.filter(app=app, name=app.id).count(),
+                Route.objects.filter(app=app, name=app.id).count(),
+            ),
+            (0, 0, 0),
+        )
+
+    def test_reconcile_missing_web_deployment_does_not_save_drifted_default_networking(
+            self, mock_requests):
+        app, _ = self._create_web_recovery_release('reconcile-drifted-networking')
+        service = Service.objects.create(
+            app=app,
+            name=app.id,
+            ptype='web',
+            ports=[{
+                'name': 'tcp-80', 'port': 80, 'protocol': 'TCP', 'targetPort': 5001,
+            }],
+        )
+        gateway = Gateway.objects.create(
+            app=app, name=app.id, ports=[{'port': 80, 'protocol': 'HTTP'}])
+        route = Route.objects.create(
+            app=app,
+            kind='HTTPRoute',
+            name=app.id,
+            parent_refs=[{'name': app.id, 'port': 80}],
+            rules=[{'backendRefs': [{
+                'kind': 'Service', 'name': app.id, 'port': 80, 'weight': 100,
+            }]}],
+        )
+        Gateway.objects.filter(pk=gateway.pk).update(ports=[
+            {'port': 80, 'protocol': 'HTTP'},
+            {'port': 443, 'protocol': 'HTTPS'},
+        ])
+        Route.objects.filter(pk=route.pk).update(parent_refs=[
+            {'name': app.id, 'port': 80},
+            {'name': app.id, 'port': 443},
+        ])
+        for instance in (service, gateway, route):
+            instance.refresh_from_db()
+        before = (
+            service.updated, service.ports,
+            gateway.updated, gateway.ports,
+            route.updated, route.parent_refs,
+        )
+        scheduler = self._missing_deployment_scheduler()
+
+        with (
+            mock.patch.object(
+                App, 'scheduler', new_callable=mock.PropertyMock, return_value=scheduler),
+            mock.patch.object(App, 'verify_http_health', autospec=True),
+            mock.patch.object(Service, 'reconcile_to_k8s', autospec=True),
+            mock.patch.object(Gateway, 'refresh_to_k8s', autospec=True),
+            mock.patch.object(Route, 'refresh_to_k8s', autospec=True),
+        ):
+            self.assertIsNone(app.state_to_k8s())
+
+        scheduler.deploy.assert_called_once()
+        for instance in (service, gateway, route):
+            instance.refresh_from_db()
+        after = (
+            service.updated, service.ports,
+            gateway.updated, gateway.ports,
+            route.updated, route.parent_refs,
+        )
+        self.assertEqual(after, before)
 
     def test_reconcile_does_not_reset_existing_deployment_replicas(self, mock_requests):
         app = App.objects.get(id=self.create_app('reconcile-existing'))

@@ -357,9 +357,18 @@ class DeployMixin(AppBaseMixin):
         release.clean(ptypes)
 
     def _repair_deployments(self, release, ptypes):
-        """Repair missing Deployments without changing the configured structure."""
-        self.create()
-        self._deploy_structure(release, ptypes, release.previous(), False, False)
+        """Repair missing Deployments without persisting application defaults."""
+        app_settings = self.appsettings_set.latest()
+        volumes = self.volume_set.all()
+        deploys = {}
+        for scale_type, replicas in self.structure.items():
+            if ptypes is not None and scale_type not in ptypes:
+                continue
+            scale_type_volumes = [_ for _ in volumes if scale_type in _.path.keys()]
+            deploys[scale_type] = self._gather_app_settings(
+                release, app_settings, scale_type, replicas, volumes=scale_type_volumes
+            )
+        self._deploy(deploys, ptypes, release.previous(), release, False, False)
 
     def _deploy_structure(self, release, ptypes, prev_release, force_deploy, rollback_on_failure):
         """Render and execute a deploy from the current in-memory structure."""
@@ -375,6 +384,7 @@ class DeployMixin(AppBaseMixin):
                 release, app_settings, scale_type, replicas, volumes=scale_type_volumes
             )
         self._deploy(deploys, ptypes, prev_release, release, force_deploy, rollback_on_failure)
+        self._post_deploy(deploys, prev_release, release)
         return app_settings
 
     def scale(self, user, structure):
@@ -522,7 +532,6 @@ class DeployMixin(AppBaseMixin):
             err = "(app::deploy): {}".format(e)
             self.log(err, logging.ERROR)
             raise ServiceUnavailable(err) from e
-        self._post_deploy(deploys, prev_release, release)
 
     def _build_deploy_tasks(self, deploys, release):
         tasks = []
@@ -1338,10 +1347,18 @@ class ConfigMixin(AppBaseMixin):
         return k8s_volumes, k8s_volume_mounts
 
     def gather_app_settings(self, release, app_settings, ptype, replicas, volumes=None):
-        """Gather all required information for deploying an application."""
+        """Gather deployment information, initializing a missing process limit."""
+        self._set_default_limit(release.config, ptype)
+        return self._gather_app_settings(release, app_settings, ptype, replicas, volumes)
+
+    def _gather_app_settings(self, release, app_settings, ptype, replicas, volumes=None):
+        """Gather deployment information without changing persisted configuration."""
         envs = self.build_env_vars(release, ptype)
-        config = self._set_default_limit(release.config, ptype)
-        limit_plan = LimitPlan.objects.get(id=config.limits.get(ptype))
+        config = release.config
+        if ptype not in config.limits:
+            raise DryccException(
+                f'Config for App {self.id} is missing a limit for ptype {ptype}')
+        limit_plan = LimitPlan.objects.get(id=config.limits[ptype])
         batches = int(envs.get("DRYCC_DEPLOY_BATCHES", settings.DRYCC_DEPLOY_BATCHES))
         deploy_timeout = int(envs.get("DRYCC_DEPLOY_TIMEOUT", settings.DRYCC_DEPLOY_TIMEOUT))
         deployment_history = envs.get(
