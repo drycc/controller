@@ -75,3 +75,12 @@ class AdmissionsTest(DryccTransactionTestCase):
         self.assertTrue(handler.detect(request))
         self.assertTrue(handler.handle(request))
         self.assertEqual(App.objects.get(id=app_id).structure, before)
+
+    def test_scale_handler_uses_old_object_selector(self, requests_mock):
+        app_id = self.create_app("myapp")
+        with open(os.path.join(TEST_ROOT, "admissions", "deployment_scale.json")) as f:
+            request = json.loads(f.read())["request"]
+        request["object"].pop("status", None)
+        handler = admissions.DeploymentsScaleHandler()
+        self.assertTrue(handler.handle(request))
+        self.assertEqual(App.objects.get(id=app_id).structure.get("web"), 2)
