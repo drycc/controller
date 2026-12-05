@@ -1407,19 +1407,26 @@ class AutoscaleMixin(AppBaseMixin):
             if autoscale is None:
                 self.scheduler.hpa.delete(self.id, name)
             else:
-                self.scheduler.hpa.update(
+                manifest = self.scheduler.hpa.manifest(
                     self.id, name, app_type=proc_type, target=target, **autoscale
                 )
+                self.scheduler.hpa.patch(self.id, name, manifest=manifest)
         except KubeException as e:
             if isinstance(e, KubeHTTPException) and e.response.status_code == 404:
-                self.scheduler.hpa.create(
-                    self.id, name, app_type=proc_type, target=target, **autoscale
-                )
+                try:
+                    self.scheduler.hpa.create(
+                        self.id, name, app_type=proc_type, target=target, **autoscale
+                    )
+                except KubeException as create_error:
+                    raise ServiceUnavailable(str(create_error)) from create_error
             else:
                 raise ServiceUnavailable(str(e)) from e
 
     def sync_autoscale(self):
         """Repair configured HPAs and remove managed HPAs no longer configured."""
+        self.refresh_from_db(fields=['archived'])
+        if self.archived:
+            return
         desired = self.appsettings_set.latest().autoscale
         managed = self._managed_hpas()
         self._sync_desired_hpas(desired)
