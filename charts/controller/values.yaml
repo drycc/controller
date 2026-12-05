@@ -64,9 +64,6 @@ victoriametricsUrl: ""
 workflowManagerUrl: ""
 workflowManagerAccessKey: ""
 workflowManagerSecretKey: ""
-# Usage outbox recovery CronJob configuration
-usageOutbox:
-  schedule: "*/5 * * * *"
 # Prefix for the imagepull secret created when using private registry
 registrySecretPrefix: "private-registry"
 # limit specs, plans config

@@ -2,14 +2,14 @@
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: drycc-controller-cronjob-usage-outbox
+  name: drycc-controller-cronjob-quarter
   labels:
     heritage: drycc
   annotations:
     component.drycc.cc/version: {{ .Values.imageTag }}
 spec:
   timeZone: "Etc/UTC"
-  schedule: {{ .Values.usageOutbox.schedule | quote }}
+  schedule: "*/15 * * * *"
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 1
@@ -19,7 +19,7 @@ spec:
         metadata:
           labels: {{- include "common.labels.standard" . | nindent 12 }}
             app: drycc-controller
-            component: drycc-controller-conjob-usage-outbox
+            component: drycc-controller-conjob-quarter
         spec:
           restartPolicy: OnFailure
           serviceAccount: drycc-controller

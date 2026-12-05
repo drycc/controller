@@ -471,16 +471,17 @@ variable or new Passport credential is required.
 
 ### 12.2 Recovery CronJob
 
-Create `charts/controller/templates/controller-cronjob-usage-outbox.yaml` with:
+Add the recovery container to the shared
+`charts/controller/templates/controller-cronjob-quarter.yaml` with:
 
-- `schedule` from `usageOutbox.schedule`, default `*/5 * * * *`;
+- fixed `*/15 * * * *` schedule;
 - `concurrencyPolicy: Forbid`;
 - `restartPolicy: OnFailure`;
 - successful and failed Job history limits of one;
 - command `python -u /workspace/manage.py upload_pending_usage`;
 - rendering only when `workflowManagerUrl` is non-empty.
 
-Add the schedule value to `charts/controller/values.yaml`.
+The quarter CronJob uses a fixed schedule and has no dedicated Chart value.
 
 When the Manager URL is empty, community rendering contains neither the Manager
 environment variable nor the outbox CronJob. The additive database migration may
@@ -499,8 +500,8 @@ Create:
   retention entry point;
 - `rootfs/api/tests/test_usage.py` — focused contract and failure-injection
   tests;
-- `charts/controller/templates/controller-cronjob-usage-outbox.yaml` — recovery
-  workload.
+- `charts/controller/templates/controller-cronjob-quarter.yaml` — shared
+  15-minute workload containing the recovery container.
 
 Modify only the existing producers, signals, Manager client, Celery wrapper,
 production settings, related tests, shared Chart environment, Chart values, and
@@ -565,7 +566,7 @@ Render commercial and community Charts and assert:
 
 - the exact Cluster-scoped Manager URL reaches API, Celery, hourly producers,
   and the recovery Job;
-- the recovery Job runs every five minutes with `concurrencyPolicy: Forbid`;
+- the recovery Job runs every fifteen minutes with `concurrencyPolicy: Forbid`;
 - community output contains neither the Manager environment nor recovery Job.
 
 Run focused Usage/producer tests, migration checks, and then the complete

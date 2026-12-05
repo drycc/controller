@@ -590,6 +590,17 @@ Resources are auto-registered and accessible via `scheduler_client.<plural_name>
   unchanged state and preserve the remaining TTL on partial releases. Deployment callbacks do not
   perform additional non-owner unlocks; the pipeline's owner-aware finalizer releases the ptypes.
 
+## CronJob Conventions
+
+- Controller schedules reusable cadence buckets in `controller-cronjob-quarter.yaml`
+  (`*/15 * * * *`), `controller-cronjob-hourly.yaml`, and `controller-cronjob-daily.yaml`.
+  Add new 15-minute work to the quarter template instead of creating another 15-minute
+  schedule.
+- Usage outbox recovery currently runs in the quarter CronJob, renders only when
+  `WORKFLOW_MANAGER_URL` is configured, and keeps `concurrencyPolicy: Forbid`.
+- Do not move hourly usage producers or daily reconciliation into the quarter CronJob;
+  their schedules collect different time windows.
+
 ## Test Conventions
 
 ### Base Classes
