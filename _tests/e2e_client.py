@@ -393,6 +393,28 @@ def archive():
     wait_deployment_replicas(app, "web", 1, timeout=180)
 
 
+@scenario("resource-quota")
+def resource_quota():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    workspace = "e2equota"
+    ensure_workspace(api, workspace)
+    names = ("e2e-quota-1", "e2e-quota-2", "e2e-quota-3")
+    for name in names:
+        delete_if_exists(api, name)
+    try:
+        for name in names[:2]:
+            create_app(api, name, workspace)
+        with raises(ApiError) as error:
+            create_app(api, names[2], workspace)
+        assert error.value.status == 409
+        quota = api.get(f"/v2/apps/{names[0]}/quota")
+        assert quota["name"] == "drycc-app"
+        assert "hard" in quota and "used" in quota
+    finally:
+        for name in names:
+            delete_if_exists(api, name)
+
+
 def main():
     if len(sys.argv) != 2:
         print("usage: e2e_client.py <scenario>", file=sys.stderr)

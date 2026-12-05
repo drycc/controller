@@ -178,6 +178,7 @@ install_controller() {
     --set registry.enabled=true
     --set environment.DRYCC_CONTROLLER_THROTTLE_RATES_USER=10000/min
     --set environment.DRYCC_CONTROLLER_THROTTLE_RATES_ANON=10000/min
+    --set environment.DRYCC_WORKSPACE_MAX_APPS=2
     --wait --timeout 600s
   )
   helm "${helm_args[@]}"

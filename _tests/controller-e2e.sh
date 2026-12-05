@@ -67,7 +67,9 @@ scenario_admission() {
 scenario_archive() {
   python3 "$SCRIPT_DIR/e2e_client.py" archive
 }
-scenario_resource_quota() { :; }
+scenario_resource_quota() {
+  python3 "$SCRIPT_DIR/e2e_client.py" resource-quota
+}
 scenario_networking() { :; }
 scenario_volumes_nfs() { :; }
 scenario_volumes_oss() { :; }
