@@ -1,7 +1,7 @@
 # App Replica Usage and State Sync Design
 
 **Date:** 2026-12-05  
-**Status:** Implemented; focused suite 227 tests and full suite 879 tests passed
+**Status:** Implemented; integrated into quarter CronJob; full suite 881 tests passed
 
 ## 1. Intent
 
