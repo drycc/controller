@@ -571,6 +571,50 @@ def assert_no_secret_in_pv_or_logs(app, volume):
             assert secret not in json.dumps(command)
 
 
+def run_manage_command(command):
+    return run_kubectl(
+        "exec", "deployment/drycc-controller-api", "-n", "drycc", "--",
+        "env", "LD_LIBRARY_PATH=/opt/drycc/python/lib",
+        "/workspace/.venv/bin/python", "/workspace/manage.py", command)
+
+
+def usage_lines():
+    output = run_kubectl(
+        "exec", "deployment/passport-manager-stub", "-n", "drycc", "--",
+        "sh", "-c", "cat /tmp/usage.jsonl 2>/dev/null || true")
+    return [line for line in output.splitlines() if line.strip()]
+
+
+def usage_count(app_id):
+    return sum(1 for line in usage_lines() if app_id in line)
+
+
+def wait_stub_usage(app_id, timeout):
+    return wait_until(lambda: usage_count(app_id) > 0, timeout)
+
+
+@scenario("usage-outbox")
+def usage_outbox():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    workspace = "e2eusage"
+    ensure_workspace(api, workspace)
+    delete_if_exists(api, "e2e-usage")
+    try:
+        app = create_app(api, "e2e-usage", workspace)
+        api.post(f"/v2/apps/e2e-usage/volumes", {
+            "name": "usage-vol", "type": "nfs", "size": "1G",
+            "parameters": {"nfs": {
+                "server": "nfs-server.drycc.svc", "path": "/nfsshare"}},
+        })
+        wait_stub_usage(app["uuid"], timeout=180)
+        before = usage_count(app["uuid"])
+        run_manage_command("upload_pending_usage")
+        after = usage_count(app["uuid"])
+        assert after == before, (before, after)
+    finally:
+        delete_if_exists(api, "e2e-usage")
+
+
 def main():
     if len(sys.argv) != 2:
         print("usage: e2e_client.py <scenario>", file=sys.stderr)

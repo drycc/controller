@@ -170,6 +170,15 @@ install_controller() {
     kubectl -n drycc delete job drycc-controller-job-upgrade \
       --ignore-not-found --wait=true > /dev/null
   fi
+  local usage_args=()
+  if [ "${ENABLE_USAGE_STUB:-0}" = "1" ]; then
+    usage_args=(
+      --set passportUrl=http://passport-manager-stub.drycc.svc:8080
+      --set passportKey=stub --set passportSecret=stub
+      --set passportScopes=stub
+      --set workflowManagerUrl=http://passport-manager-stub.drycc.svc:8080
+    )
+  fi
   local helm_args=(
     upgrade --install drycc-controller "$REPO_ROOT/charts/controller"
     --namespace drycc --create-namespace
@@ -187,6 +196,7 @@ install_controller() {
     --set environment.DRYCC_CONTROLLER_THROTTLE_RATES_USER=10000/min
     --set environment.DRYCC_CONTROLLER_THROTTLE_RATES_ANON=10000/min
     --set environment.DRYCC_WORKSPACE_MAX_APPS=2
+    "${usage_args[@]}"
     --wait --timeout 600s
   )
   helm "${helm_args[@]}"
@@ -205,12 +215,75 @@ install_controller() {
   kubectl -n drycc rollout status deployment/drycc-controller-mutate --timeout=300s
 }
 
+install_usage_stub() {
+  local image="$DEV_REGISTRY/drycc/controller-e2e-stub:$VERSION"
+  local archive="$E2E_TMP/stub-image-$CLUSTER.tar"
+  log "install passport/manager stub"
+  podman build -t "$image" "$SCRIPT_DIR/stub" > /dev/null
+  podman save --format docker-archive -o "$archive" "$image" > /dev/null
+  kind_load_retry "$archive"
+  rm -f "$archive"
+  kubectl apply -f - << EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: passport-manager-stub
+  namespace: drycc
+  labels:
+    heritage: drycc
+    component: e2e-passport-manager
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      component: e2e-passport-manager
+  template:
+    metadata:
+      labels:
+        component: e2e-passport-manager
+    spec:
+      containers:
+      - name: stub
+        image: $image
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: http
+          containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8080
+          initialDelaySeconds: 2
+          periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: passport-manager-stub
+  namespace: drycc
+  labels:
+    heritage: drycc
+    component: e2e-passport-manager
+spec:
+  selector:
+    component: e2e-passport-manager
+  ports:
+  - name: http
+    port: 8080
+    targetPort: http
+EOF
+  kubectl -n drycc rollout status deployment/passport-manager-stub --timeout=120s
+}
+
 prepare_environment() {
   setup_kind
   build_and_load
   install_gateway_crds
   install_cert_manager_crds
   install_deps
+  if [ "${ENABLE_USAGE_STUB:-0}" = "1" ]; then
+    install_usage_stub
+  fi
   install_controller
 }
 

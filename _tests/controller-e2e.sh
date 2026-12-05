@@ -79,7 +79,9 @@ scenario_volumes_nfs() {
 scenario_volumes_oss() {
   python3 "$SCRIPT_DIR/e2e_client.py" volumes-oss
 }
-scenario_usage_outbox() { :; }
+scenario_usage_outbox() {
+  python3 "$SCRIPT_DIR/e2e_client.py" usage-outbox
+}
 scenario_reconcile() { :; }
 
 selected_scenarios() {
@@ -121,6 +123,10 @@ main() {
       fail "unknown scenario: $scenario"
     fi
   done < <(selected_scenarios)
+
+  if selected_scenarios | grep -qx usage-outbox; then
+    export ENABLE_USAGE_STUB=1
+  fi
 
   prepare_environment
   if selected_scenarios | grep -qx volumes-oss; then
