@@ -246,6 +246,18 @@ def hpa_scale_up_disabled(app, ptype):
     )
 
 
+def wait_listener_hostname(app, hostname, timeout):
+    def attached():
+        body = kubectl_json("listenerset", None, app)
+        for listener_set in body["items"]:
+            for listener in listener_set.get("spec", {}).get("listeners", []):
+                if listener.get("hostname") == hostname:
+                    return listener
+        return None
+
+    return wait_until(attached, timeout)
+
+
 def create_run_job(app, name, seconds=5):
     manifest = {
         "apiVersion": "batch/v1",
@@ -413,6 +425,20 @@ def resource_quota():
     finally:
         for name in names:
             delete_if_exists(api, name)
+
+
+@scenario("networking")
+def networking():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    app = prepare_deployed_app(api, "e2e-networking")
+    domain = f"{app}.example.test"
+    api.post(f"/v2/apps/{app}/domains", {"domain": domain, "ptype": "web"})
+    api.post(f"/v2/apps/{app}/tls", {"https_enforced": True})
+    api.post(f"/v2/apps/{app}/tls", {"certs_auto_enabled": True})
+    wait_listener_hostname(app, domain, timeout=180)
+    kubectl_json("listenerset", f"{app}-http-80", app)
+    kubectl_json("issuer", app, app)
+    kubectl_json("certificate", f"{app}-auto-tls", app)
 
 
 def main():

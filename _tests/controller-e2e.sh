@@ -70,7 +70,9 @@ scenario_archive() {
 scenario_resource_quota() {
   python3 "$SCRIPT_DIR/e2e_client.py" resource-quota
 }
-scenario_networking() { :; }
+scenario_networking() {
+  python3 "$SCRIPT_DIR/e2e_client.py" networking
+}
 scenario_volumes_nfs() { :; }
 scenario_volumes_oss() { :; }
 scenario_usage_outbox() { :; }
