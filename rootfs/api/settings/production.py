@@ -342,6 +342,15 @@ if os.path.exists(DRYCC_NETWORK_USAGE_TEMPLATE_PATH):
     with open(DRYCC_NETWORK_USAGE_TEMPLATE_PATH) as fd:
         DRYCC_NETWORK_USAGE_TEMPLATE = fd.read()
 
+# drycc app replica usage template
+DRYCC_APP_REPLICA_USAGE_TEMPLATE = ""
+DRYCC_APP_REPLICA_USAGE_TEMPLATE_PATH = os.environ.get(
+    'DRYCC_APP_REPLICA_USAGE_TEMPLATE_PATH',
+    '/etc/controller/app-replica-usage-template.promql')
+if os.path.exists(DRYCC_APP_REPLICA_USAGE_TEMPLATE_PATH):
+    with open(DRYCC_APP_REPLICA_USAGE_TEMPLATE_PATH) as fd:
+        DRYCC_APP_REPLICA_USAGE_TEMPLATE = fd.read()
+
 # Django secret key
 SECRET_KEY = os.environ.get('DRYCC_SECRET_KEY', randstr(64))
 

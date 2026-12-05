@@ -65,3 +65,9 @@ data:
     {{- else}}
     {{- .Files.Get "files/network-usage-template.promql" | nindent 4 }}
     {{- end }}
+  app-replica-usage-template.promql: |
+    {{- if .Values.config.appReplicaUsageTemplate }}
+    {{- (tpl .Values.config.appReplicaUsageTemplate $)  | nindent 4 }}
+    {{- else}}
+    {{- .Files.Get "files/app-replica-usage-template.promql" | nindent 4 }}
+    {{- end }}

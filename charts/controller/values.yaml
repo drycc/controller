@@ -80,6 +80,7 @@ config:
   volumeClaimTemplate: ""
   volumeUsageTemplate: ""
   networkUsageTemplate: ""
+  appReplicaUsageTemplate: ""
   networkPolicyTemplate: ""
   # Set to "{}" to disable automatic ResourceQuota provisioning.
   resourceQuotaTemplate: ""

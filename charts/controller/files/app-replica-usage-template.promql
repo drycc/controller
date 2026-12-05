@@ -1,0 +1,5 @@
+max by (namespace, deployment) (
+  max_over_time(
+    kube_deployment_spec_replicas{namespace=~"{{namespaces}}"}[{{duration}}]
+  )
+)

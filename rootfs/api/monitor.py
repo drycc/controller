@@ -96,3 +96,15 @@ async def query_network_usage(namespaces: Iterator[str], start: int, stop: int
         "duration": f"{stop-start}s"
     }))
     return await query_prom(url, {"query": promql, "start": start, "end": stop})
+
+
+async def query_app_replica_usage(namespaces: Iterator[str], start: int, stop: int
+                                  ) -> list[tuple[dict[str, str], int]]:
+    if not settings.DRYCC_VICTORIAMETRICS_URL or not settings.DRYCC_APP_REPLICA_USAGE_TEMPLATE:
+        return []
+    url = f"{settings.DRYCC_VICTORIAMETRICS_URL}/api/v1/query"
+    promql = Template(settings.DRYCC_APP_REPLICA_USAGE_TEMPLATE).render(Context({
+        "namespaces": "|".join(namespaces),
+        "duration": f"{stop-start}s"
+    }))
+    return await query_prom(url, {"query": promql, "start": start, "end": stop})
