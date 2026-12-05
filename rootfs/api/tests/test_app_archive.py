@@ -11,6 +11,7 @@ from rest_framework.exceptions import PermissionDenied
 from api.exceptions import AlreadyExists, Conflict, ServiceUnavailable
 from api.management.commands.load_db_state_to_k8s import Command
 from api.models.app import App
+from api.models.build import Build
 from api.models.certificate import Certificate
 from api.models.domain import Domain
 from api.models.release import Release
@@ -369,6 +370,40 @@ class AppArchiveTest(DryccTestCase):
             self.assertIsNone(app.state_to_k8s())
 
         deploy.assert_not_called()
+
+    def test_reconcile_missing_deployment_preserves_structure(self, mock_requests):
+        app = App.objects.get(id=self.create_app('reconcile-preserve-structure'))
+        structure = {'web': 1, 'worker': 0}
+        App.objects.filter(pk=app.pk).update(structure=structure)
+        app.structure = dict(structure)
+        app.appsettings_set.update(autodeploy=True)
+        build = Build.objects.create(
+            app=app, image='autotest/example', stack='heroku-18', sha='a' * 40,
+            procfile={'web': 'node server.js'})
+        release = Release.objects.create(
+            version=2, app=app, config=app.config_set.latest(), build=build)
+        self.assertNotEqual(set(release.ptypes), set(app.structure))
+        response = mock.Mock(status_code=404)
+        response.json.return_value = {'message': 'not found'}
+        scheduler = mock.Mock()
+        scheduler.deployment.get.return_value = response
+
+        with (
+            mock.patch.object(
+                App, 'scheduler', new_callable=mock.PropertyMock, return_value=scheduler),
+            mock.patch.object(App, '_ensure_infrastructure_to_k8s', autospec=True),
+            mock.patch.object(App, 'refresh_networking', autospec=True),
+            mock.patch.object(App, 'sync_autoscale', autospec=True),
+            mock.patch.object(App, '_deploy', autospec=True) as deploy,
+            mock.patch.object(
+                App, '_merge_structure', autospec=True,
+                side_effect=AssertionError('reconciliation merged App.structure')),
+        ):
+            app.reconcile_to_k8s()
+
+        deploy.assert_called_once()
+        self.assertEqual(app.structure, structure)
+        self.assertEqual(App.objects.get(pk=app.pk).structure, structure)
 
     def test_reconcile_does_not_reset_existing_deployment_replicas(self, mock_requests):
         app = App.objects.get(id=self.create_app('reconcile-existing'))

@@ -350,6 +350,19 @@ class DeployMixin(AppBaseMixin):
         self.create()
         prev_release = release.previous()
         self._merge_structure(release, prev_release)
+        app_settings = self._deploy_structure(
+            release, ptypes, prev_release, force_deploy, rollback_on_failure)
+        if app_settings.autodeploy:
+            self.clean(release=release)
+        release.clean(ptypes)
+
+    def _repair_deployments(self, release, ptypes):
+        """Repair missing Deployments without changing the configured structure."""
+        self.create()
+        self._deploy_structure(release, ptypes, release.previous(), False, False)
+
+    def _deploy_structure(self, release, ptypes, prev_release, force_deploy, rollback_on_failure):
+        """Render and execute a deploy from the current in-memory structure."""
         self._set_default_config(release.config)
         app_settings = self.appsettings_set.latest()
         volumes = self.volume_set.all()
@@ -362,9 +375,7 @@ class DeployMixin(AppBaseMixin):
                 release, app_settings, scale_type, replicas, volumes=scale_type_volumes
             )
         self._deploy(deploys, ptypes, prev_release, release, force_deploy, rollback_on_failure)
-        if app_settings.autodeploy:
-            self.clean(release=release)
-        release.clean(ptypes)
+        return app_settings
 
     def scale(self, user, structure):
         """Scale containers up or down."""
@@ -1580,7 +1591,7 @@ class StateMixin(AppBaseMixin):
         if len(ptypes) == 0:
             self.log("the cluster status is the latest, skipping deployment...")
             return
-        self.deploy(release, ptypes, False, False)
+        self._repair_deployments(release, ptypes)
 
 
 class App(
