@@ -7,7 +7,7 @@
 if [ -z "${E2E_TMP:-}" ]; then
   E2E_TMP=$(mktemp -d "${TMPDIR:-/tmp}/drycc-controller-e2e.XXXXXX")
 fi
-mkdir -p "$E2E_TMP"
+mkdir -p "$E2E_TMP/bin"
 
 log() { printf '\033[32m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[33mWARN: %s\033[0m\n' "$*" >&2; }
@@ -51,6 +51,107 @@ kind_load_retry() {
     sleep 3
   done
   return 1
+}
+
+setup_kind() {
+  local kind_version=${KIND_VERSION:-v0.33.0}
+  if ! command -v kind > /dev/null 2>&1; then
+    log "install kind $kind_version"
+    curl -fsSL --retry 3 -o "$E2E_TMP/bin/kind" \
+      "https://kind.sigs.k8s.io/dl/${kind_version}/kind-linux-amd64"
+    chmod +x "$E2E_TMP/bin/kind"
+  fi
+  if [ "${E2E_REUSE:-0}" = "1" ] && kind get clusters 2> /dev/null | grep -qx "$CLUSTER"; then
+    log "reuse kind cluster $CLUSTER"
+    return
+  fi
+  log "create kind cluster $CLUSTER"
+  local config="$E2E_TMP/kind-$CLUSTER.yaml"
+  cat > "$config" << EOF
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+EOF
+  if [ -e /dev/fuse ]; then
+    cat >> "$config" << EOF
+  extraMounts:
+  - hostPath: /dev/fuse
+    containerPath: /dev/fuse
+EOF
+  fi
+  kind create cluster --name "$CLUSTER" --config "$config" --kubeconfig "$KUBECONFIG"
+  kubectl wait --for=condition=Ready nodes --all --timeout=180s
+}
+
+preload_images() {
+  local images=(
+    "$DEV_REGISTRY/drycc/python-dev:latest"
+    "docker.io/library/postgres:17-alpine"
+    "docker.io/valkey/valkey:8-alpine"
+  )
+  local image archive
+  for image in "${images[@]}"; do
+    podman image exists "$image" || podman pull "$image"
+    archive="$E2E_TMP/$(echo "$image" | tr '/:' '__').tar"
+    podman save --format docker-archive -o "$archive" "$image" > /dev/null
+    kind_load_retry "$archive"
+    rm -f "$archive"
+  done
+}
+
+build_and_load() {
+  local image="$DEV_REGISTRY/drycc/controller:$VERSION"
+  local archive="$E2E_TMP/controller-image-$CLUSTER.tar"
+  log "build controller image $image"
+  DRYCC_REGISTRY="$DEV_REGISTRY" VERSION="$VERSION" make -C "$REPO_ROOT" podman-build
+  podman save --format docker-archive -o "$archive" "$image" > /dev/null
+  kind_load_retry "$archive"
+  rm -f "$archive"
+  preload_images
+}
+
+install_gateway_crds() {
+  local version=${GATEWAY_API_VERSION:-v1.7.0}
+  log "install Gateway API CRDs $version"
+  kubectl apply -f \
+    "https://github.com/kubernetes-sigs/gateway-api/releases/download/${version}/standard-install.yaml"
+  kubectl wait --for=condition=Established \
+    crd/gateways.gateway.networking.k8s.io --timeout=120s
+  kubectl wait --for=condition=Established \
+    crd/httproutes.gateway.networking.k8s.io --timeout=120s
+}
+
+install_deps() {
+  log "install PostgreSQL and Valkey fixtures"
+  kubectl create namespace drycc --dry-run=client -o yaml | kubectl apply -f -
+  kubectl apply -f "$SCRIPT_DIR/deps.yaml"
+  kubectl -n drycc rollout status deployment/postgres --timeout=180s
+  kubectl -n drycc rollout status deployment/valkey --timeout=180s
+}
+
+install_controller() {
+  log "install Controller chart $VERSION"
+  helm dependency build "$REPO_ROOT/charts/controller" > /dev/null
+  helm upgrade --install drycc-controller "$REPO_ROOT/charts/controller" \
+    --namespace drycc --create-namespace \
+    --set imageRegistry="$DEV_REGISTRY" --set imageOrg=drycc \
+    --set imageTag="$VERSION" --set imagePullPolicy=IfNotPresent \
+    --set databaseUrl="postgres://postgres:postgres@postgres.drycc.svc:5432/controller" \
+    --set databaseReplicaUrl="postgres://postgres:postgres@postgres.drycc.svc:5432/controller" \
+    --set valkeyUrl="redis://valkey.drycc.svc:6379/0" \
+    --set database.enabled=false --set valkey.enabled=false \
+    --set passport.enabled=false --set victoriametrics.enabled=false \
+    --set registry.enabled=false \
+    --wait --timeout 600s
+}
+
+prepare_environment() {
+  setup_kind
+  build_and_load
+  install_gateway_crds
+  install_deps
+  install_controller
 }
 
 dump_diagnostics() {

@@ -22,12 +22,36 @@ E2E_KEEP=${E2E_KEEP:-0}
 E2E_ONLY=${E2E_ONLY:-}
 DEV_REGISTRY=${DEV_REGISTRY:-registry.drycc.cc}
 CODENAME=${CODENAME:-trixie}
-VERSION=${VERSION:-$(git -C "$SCRIPT_DIR/.." rev-parse --short HEAD 2> /dev/null || echo local)}
+REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
+VERSION=${VERSION:-git-$(git -C "$REPO_ROOT" rev-parse --short HEAD 2> /dev/null || echo local)}
+export DEV_REGISTRY CODENAME VERSION
+
+if [ "${E2E_REUSE:-0}" = "1" ]; then
+  CLUSTER=${CLUSTER:-drycc-controller-e2e-dev}
+  mkdir -p "$HOME/.cache/drycc-controller-e2e"
+  export KUBECONFIG=${KUBECONFIG:-$HOME/.cache/drycc-controller-e2e/kubeconfig-$CLUSTER}
+else
+  CLUSTER=${CLUSTER:-drycc-controller-e2e-$$-$(date +%s)}
+  export KUBECONFIG=${KUBECONFIG:-$E2E_TMP/kubeconfig}
+fi
+export CLUSTER KUBECONFIG
+export PATH="$E2E_TMP/bin:$PATH"
+if ! command -v docker > /dev/null 2>&1 && command -v podman > /dev/null 2>&1; then
+  export KIND_EXPERIMENTAL_PROVIDER=podman
+fi
 
 CORE_SCENARIOS=(install auth app-lifecycle deploy-scale admission archive resource-quota)
 EXTENDED_SCENARIOS=(networking volumes-nfs volumes-oss usage-outbox reconcile)
 
-scenario_install() { :; }
+scenario_install() {
+  kubectl -n drycc rollout status deployment/drycc-controller-api --timeout=300s
+  kubectl -n drycc rollout status deployment/drycc-controller-celery --timeout=300s
+  kubectl -n drycc rollout status deployment/drycc-controller-mutate --timeout=300s
+  kubectl -n drycc wait --for=condition=complete job/drycc-controller-job-upgrade --timeout=300s
+  kubectl get mutatingwebhookconfiguration drycc-controller-mutate \
+    -o jsonpath='{.webhooks[0].clientConfig.caBundle}' | grep -q .
+  kubectl -n drycc exec deployment/drycc-controller-api -- curl -fsS localhost:8000/healthz
+}
 scenario_auth() { :; }
 scenario_app_lifecycle() { :; }
 scenario_deploy_scale() { :; }
@@ -74,6 +98,14 @@ main() {
 
   trap cleanup EXIT
   local scenario
+  while IFS= read -r scenario; do
+    if ! declare -F "scenario_${scenario//-/_}" > /dev/null; then
+      fail "unknown scenario: $scenario"
+    fi
+  done < <(selected_scenarios)
+
+  prepare_environment
+
   while IFS= read -r scenario; do
     run_scenario "$scenario"
   done < <(selected_scenarios)
