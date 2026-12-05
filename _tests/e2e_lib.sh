@@ -427,11 +427,13 @@ wait_for_webhook() {
 }
 
 dump_diagnostics() {
+  trap - ERR
   set +e
   local dir="$E2E_TMP/diagnostics"
   mkdir -p "$dir"
   printf '\n===== diagnostics (%s) =====\n' "$dir" >&2
-  if [ -n "${CLUSTER:-}" ] && command -v kubectl > /dev/null 2>&1; then
+  if [ -n "${CLUSTER:-}" ] && command -v kubectl > /dev/null 2>&1 \
+    && [ -f "${KUBECONFIG:-}" ]; then
     kubectl get all -A > "$dir/all.txt" 2>&1
     kubectl -n drycc get events --sort-by=.lastTimestamp > "$dir/events.txt" 2>&1
     kubectl -n drycc logs deployment/drycc-controller-api --tail=300 > "$dir/api.log" 2>&1
