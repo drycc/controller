@@ -21,7 +21,7 @@ from django.test.utils import override_settings
 from kombu.exceptions import OperationalError
 
 from api.models.app import App
-from api.models.base import PTYPE_WEB
+from api.models.base import K8sReconcileMixin, PTYPE_WEB
 from api.models.build import Build
 from api.models.config import Config
 from api.models.domain import Domain
@@ -82,6 +82,88 @@ class AppTest(DryccTestCase):
     def tearDown(self):
         # make sure every test has a clean slate for k8s mocking
         cache.clear()
+
+    def _create_uninitialized_app(self):
+        with mock.patch.object(App, 'create', autospec=True):
+            return App.objects.create(
+                id='infrastructure-app',
+                workspace=Workspace.objects.get(id=self.workspace_id),
+            )
+
+    def test_reconcile_contract_requires_an_implementation(self, mock_requests):
+        with self.assertRaises(NotImplementedError):
+            K8sReconcileMixin().reconcile_to_k8s()
+
+    def test_app_create_shares_infrastructure_reconciliation(self, mock_requests):
+        with mock.patch.object(
+                App, '_ensure_infrastructure_to_k8s', autospec=True) as reconcile:
+            app_id = self.create_app()
+
+        reconcile.assert_called_once()
+        self.assertEqual(reconcile.call_args.args[0].id, app_id)
+
+    def test_infrastructure_reconciliation_creates_missing_resources(self, mock_requests):
+        app = self._create_uninitialized_app()
+        quota_template = '{"spec": {"hard": {"pods": "50"}}}'
+        policy_template = '{"spec": {"podSelector": {}}}'
+
+        with self.settings(
+                DRYCC_RESOURCE_QUOTA_TEMPLATE=quota_template,
+                DRYCC_NETWORK_POLICY_TEMPLATE=policy_template):
+            result = app._ensure_infrastructure_to_k8s()
+
+        self.assertIsNone(result)
+        self.assertEqual(app.scheduler.ns.get(app.id).json()['metadata']['name'], app.id)
+        quota = app.scheduler.resourcequotas.get(app.id, app.RESOURCE_QUOTA_NAME).json()
+        self.assertEqual(quota['spec'], {'hard': {'pods': '50'}})
+        policy = app.scheduler.networkpolicy.get(app.id, app.id).json()
+        self.assertEqual(policy['spec'], {'podSelector': {}})
+
+    def test_infrastructure_reconciliation_does_not_create_default_rows(self, mock_requests):
+        app = self._create_uninitialized_app()
+
+        app._ensure_infrastructure_to_k8s()
+
+        self.assertFalse(app.config_set.exists())
+        self.assertFalse(app.release_set.exists())
+        self.assertFalse(app.appsettings_set.exists())
+        self.assertFalse(app.tls_set.exists())
+
+    def test_infrastructure_reconciliation_preserves_existing_resources(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        custom_hard = {'pods': '99', 'requests.cpu': '25'}
+        custom_spec = {'podSelector': {'matchLabels': {'drycc.cc/custom': 'true'}}}
+        app.scheduler.resourcequotas.create(
+            app.id, app.RESOURCE_QUOTA_NAME, spec={'hard': custom_hard})
+        app.scheduler.networkpolicy.create(app.id, app.id, spec=custom_spec)
+
+        with self.settings(
+                DRYCC_RESOURCE_QUOTA_TEMPLATE='{"spec": {"hard": {"pods": "50"}}}',
+                DRYCC_NETWORK_POLICY_TEMPLATE='{"spec": {"podSelector": {}}}'):
+            app._ensure_infrastructure_to_k8s()
+
+        quota = app.scheduler.resourcequotas.get(app.id, app.RESOURCE_QUOTA_NAME).json()
+        self.assertEqual(quota['spec']['hard'], custom_hard)
+        policy = app.scheduler.networkpolicy.get(app.id, app.id).json()
+        self.assertEqual(policy['spec'], custom_spec)
+
+    def test_infrastructure_reconciliation_does_not_save_or_mutate_app(self, mock_requests):
+        app = App.objects.get(id=self.create_app())
+        before = (app.updated, dict(app.structure), app.archived, app.workspace_id)
+
+        with mock.patch.object(
+                App, 'save', autospec=True,
+                side_effect=AssertionError('infrastructure reconciliation saved App')):
+            with self.settings(
+                    DRYCC_RESOURCE_QUOTA_TEMPLATE='{"spec": {"hard": {"pods": "50"}}}',
+                    DRYCC_NETWORK_POLICY_TEMPLATE='{"spec": {"podSelector": {}}}'):
+                app._ensure_infrastructure_to_k8s()
+
+        self.assertEqual(
+            (app.updated, app.structure, app.archived, app.workspace_id), before)
+        app.refresh_from_db()
+        self.assertEqual(
+            (app.updated, app.structure, app.archived, app.workspace_id), before)
 
     def test_app_network_policy(self, mock_requests):
         """
@@ -1045,6 +1127,61 @@ class AppTest(DryccTestCase):
         self.assertEqual(s['deploy_batches'], 3)
         self.assertEqual(s['deploy_timeout'], 60)
         self.assertEqual(s['termination_grace_period_seconds'], 90)
+
+    def test_deploy_post_processes_routable_sorted_ptypes_once(self, mock_requests):
+        app = App.objects.get(id=self.create_app('deploy-order'))
+        build = Build.objects.create(
+            app=app, image='autotest/example', stack='heroku-18', sha='a' * 40,
+            procfile={'web': 'node server.js', 'worker': 'node worker.js'})
+        release = Release.objects.create(
+            version=2, app=app, config=app.config_set.latest(), build=build)
+        app.structure = {'web': 1, 'worker': 1}
+        App.objects.filter(pk=app.pk).update(structure=app.structure)
+        observed = []
+
+        def gather(instance, release, app_settings, ptype, replicas, volumes=None):
+            return {'routable': ptype == PTYPE_WEB}
+
+        def build_tasks(instance, deploys, release):
+            observed.append(('deploy', list(deploys)))
+            return []
+
+        def post_deploy(instance, deploys, prev_release, release):
+            observed.append(('post-deploy', list(deploys)))
+
+        with (
+            mock.patch.object(App, 'gather_app_settings', autospec=True, side_effect=gather),
+            mock.patch.object(App, '_preflight_deploy', autospec=True),
+            mock.patch.object(
+                App, '_build_deploy_tasks', autospec=True, side_effect=build_tasks),
+            mock.patch.object(
+                App, '_post_deploy', autospec=True, side_effect=post_deploy) as post,
+            mock.patch.object(App, 'clean', autospec=True),
+            mock.patch.object(Release, 'clean', autospec=True),
+        ):
+            app.deploy(release)
+
+        post.assert_called_once()
+        self.assertEqual(observed, [
+            ('deploy', ['worker', 'web']),
+            ('post-deploy', ['worker', 'web']),
+        ])
+
+    def test_repair_deployments_does_not_post_process(self, mock_requests):
+        app = App.objects.get(id=self.create_app('repair-order'))
+        app.structure = {'web': 1}
+        release = mock.Mock()
+
+        with (
+            mock.patch.object(
+                App, '_gather_app_settings', autospec=True, return_value={'routable': True}),
+            mock.patch.object(App, '_deploy', autospec=True) as deploy,
+            mock.patch.object(App, '_post_deploy', autospec=True) as post,
+        ):
+            app._repair_deployments(release, {'web'})
+
+        deploy.assert_called_once()
+        post.assert_not_called()
 
     def test_deploy_callbacks_do_not_release_unowned_ptypes(self, mock_requests):
         app = App.objects.get(id=self.create_app())

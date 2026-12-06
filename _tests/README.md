@@ -70,6 +70,13 @@ Core: `install`, `auth`, `app-lifecycle`, `deploy-scale`, `admission`,
 Extended: `networking`, `volumes-nfs`, `volumes-oss`, `usage-outbox`,
 `reconcile`, `sync-replicas`, `namespace-cleanup`.
 
+The `install` scenario verifies that only the daily publisher's Python process clears
+`DRYCC_DATABASE_ROUTERS`; other CronJob containers do not clear it.
+The `reconcile` scenario checks existing-replica preservation before creating an HPA,
+then verifies Deployment, HTTPRoute and HPA recovery, unmanaged autoscaling/v2 behavior
+and custom/archive metadata, unchanged App `updated`, and archived-App protection.
+These checks use the standard kind environment and need no additional variables.
+
 ## Environment
 
 | Variable | Default | Purpose |

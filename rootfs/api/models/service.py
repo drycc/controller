@@ -6,7 +6,9 @@ from api.utils import log_app_message
 from api.validators import validate_json, validate_label
 from api.exceptions import ServiceUnavailable
 from scheduler import KubeException
-from .base import AuditedModel, PTYPE_MAX_LENGTH, handle_k8s_upsert_error
+from .base import (
+    AuditedModel, K8sReconcileMixin, PTYPE_MAX_LENGTH, handle_k8s_upsert_error,
+)
 
 
 User = get_user_model()
@@ -28,7 +30,7 @@ service_ports_schema = {
 }
 
 
-class Service(AuditedModel):
+class Service(K8sReconcileMixin, AuditedModel):
     app = models.ForeignKey('App', on_delete=models.CASCADE)
     name = models.CharField(max_length=63, db_index=True, validators=[validate_label])
     ports = models.JSONField(
@@ -108,7 +110,7 @@ class Service(AuditedModel):
             previous_ptype = Service.objects.filter(pk=self.pk).values_list(
                 'ptype', flat=True).first()
         service = super(Service, self).save(*args, **kwargs)
-        self.refresh_k8s_svc()
+        self.reconcile_to_k8s()
         if previous_ptype is not None and previous_ptype != self.ptype:
             try:
                 self.refresh_routes()
@@ -116,7 +118,7 @@ class Service(AuditedModel):
                 # A database rollback cannot undo Kubernetes updates; compensate before raising.
                 self.ptype = previous_ptype
                 Service.objects.filter(pk=self.pk).update(ptype=previous_ptype)
-                self.refresh_k8s_svc()
+                self.reconcile_to_k8s()
                 self.refresh_routes()
                 raise
         return service
@@ -137,7 +139,7 @@ class Service(AuditedModel):
         """
         log_app_message(logger, self.app.id, message, level)
 
-    def refresh_k8s_svc(self):
+    def reconcile_to_k8s(self) -> None:
         self.log('creating service: {}'.format(self.name), level=logging.DEBUG)
         try:
             try:

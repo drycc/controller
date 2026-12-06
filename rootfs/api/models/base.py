@@ -42,6 +42,13 @@ PTYPE_MIN_LENGTH = 3
 PTYPE_MAX_LENGTH = 63
 
 
+class K8sReconcileMixin:
+    """Reconcile persisted model state to owned Kubernetes resources."""
+
+    def reconcile_to_k8s(self) -> None:
+        raise NotImplementedError()
+
+
 class AuditedModel(models.Model):
     """Add created and updated fields to a model."""
 

@@ -201,6 +201,79 @@ class TestAppSettings(DryccTransactionTestCase):
         self.assertEqual(hpa['spec']['maxReplicas'], 5)
         self.assertEqual(hpa['spec']['targetCPUUtilizationPercentage'], 45)
 
+    def test_sync_autoscale_preserves_unmanaged_hpa_fields(self, mock_requests):
+        app_id = self.create_app()
+        scale = {'autoscale': {'cmd': {'min': 2, 'max': 5, 'cpu_percent': 45}}}
+        response = self.client.post(f'/v2/apps/{app_id}/settings', scale)
+        self.assertEqual(response.status_code, 201, response.data)
+        app = App.objects.get(id=app_id)
+        name = f'{app_id}-cmd'
+        behavior = {'scaleUp': {'selectPolicy': 'Disabled'}}
+        metrics = [{
+            'type': 'Resource',
+            'resource': {
+                'name': 'cpu',
+                'target': {'type': 'Utilization', 'averageUtilization': 65},
+            },
+        }]
+        status = {'conditions': [], 'currentReplicas': 2, 'desiredReplicas': 3}
+        archive = '{"spec":{"behavior":{"scaleUp":null}}}'
+        app.scheduler.hpa.patch(
+            app_id,
+            name,
+            api_version='autoscaling/v2',
+            manifest={
+                'metadata': {
+                    'labels': {'example.com/owner': 'platform'},
+                    'annotations': {
+                        'drycc.cc/archive': archive,
+                        'example.com/owner': 'platform',
+                    },
+                },
+                'spec': {'behavior': behavior, 'metrics': metrics},
+                'status': status,
+            },
+        )
+        before = app.scheduler.hpa.get(app_id, name).json()
+        self.assertEqual(
+            before['metadata']['annotations'].get('drycc.cc/archive'), archive)
+
+        app.sync_autoscale()
+
+        hpa = app.scheduler.hpa.get(app_id, name).json()
+        self.assertEqual(hpa['spec']['minReplicas'], 2)
+        self.assertEqual(hpa['spec']['maxReplicas'], 5)
+        self.assertEqual(hpa['spec']['targetCPUUtilizationPercentage'], 45)
+        self.assertEqual(hpa['spec'].get('behavior'), behavior)
+        self.assertEqual(hpa['spec'].get('metrics'), metrics)
+        self.assertEqual(hpa.get('status'), status)
+        self.assertEqual(
+            hpa['metadata']['labels'].get('example.com/owner'), 'platform')
+        self.assertEqual(
+            hpa['metadata']['annotations'].get('drycc.cc/archive'), archive, hpa)
+        self.assertEqual(
+            hpa['metadata']['annotations'].get('example.com/owner'), 'platform')
+
+    def test_sync_autoscale_skips_stale_archived_app(self, mock_requests):
+        app_id = self.create_app()
+        app = App.objects.get(id=app_id)
+        App.objects.filter(id=app_id).update(archived=True)
+        app.archived = False
+        response = mock.Mock(status_code=200)
+        response.json.return_value = {'items': []}
+        scheduler = mock.Mock()
+        scheduler.hpa.get.return_value = response
+
+        with mock.patch.object(
+                App, 'scheduler', new_callable=mock.PropertyMock,
+                return_value=scheduler):
+            app.sync_autoscale()
+
+        scheduler.hpa.get.assert_not_called()
+        scheduler.hpa.create.assert_not_called()
+        scheduler.hpa.patch.assert_not_called()
+        scheduler.hpa.delete.assert_not_called()
+
     def test_sync_autoscale_removes_unconfigured_hpa(self, mock_requests):
         app_id = self.create_app()
         app = App.objects.get(id=app_id)
@@ -228,12 +301,94 @@ class TestAppSettings(DryccTransactionTestCase):
                 self.assertRaises(ServiceUnavailable):
             app.sync_autoscale()
 
+    def test_sync_autoscale_propagates_create_failure(self, mock_requests):
+        app_id = self.create_app()
+        scale = {'autoscale': {'cmd': {'min': 2, 'max': 5, 'cpu_percent': 45}}}
+        response = self.client.post(f'/v2/apps/{app_id}/settings', scale)
+        self.assertEqual(response.status_code, 201, response.data)
+        app = App.objects.get(id=app_id)
+        scheduler = app.scheduler
+        scheduler.hpa.delete(app_id, f'{app_id}-cmd')
+
+        with mock.patch.object(
+                App, 'scheduler', new_callable=mock.PropertyMock,
+                return_value=scheduler), \
+                mock.patch.object(
+                    scheduler.hpa, 'create',
+                    side_effect=KubeException('create failed')), \
+                self.assertRaises(ServiceUnavailable) as raised:
+            app.sync_autoscale()
+
+        self.assertIn('create failed', str(raised.exception))
+
+    def test_sync_autoscale_propagates_patch_failure(self, mock_requests):
+        app_id = self.create_app()
+        scale = {'autoscale': {'cmd': {'min': 2, 'max': 5, 'cpu_percent': 45}}}
+        response = self.client.post(f'/v2/apps/{app_id}/settings', scale)
+        self.assertEqual(response.status_code, 201, response.data)
+        app = App.objects.get(id=app_id)
+        scheduler = app.scheduler
+
+        with mock.patch.object(
+                App, 'scheduler', new_callable=mock.PropertyMock,
+                return_value=scheduler), \
+                mock.patch.object(
+                    scheduler.hpa, 'patch',
+                    side_effect=KubeException('patch failed')), \
+                self.assertRaises(ServiceUnavailable) as raised:
+            app.sync_autoscale()
+
+        self.assertIn('patch failed', str(raised.exception))
+
+    def test_sync_autoscale_propagates_stale_delete_failure(self, mock_requests):
+        app_id = self.create_app()
+        app = App.objects.get(id=app_id)
+        name = f'{app_id}-worker'
+        target = {'apiVersion': 'apps/v1', 'kind': 'Deployment',
+                  'metadata': {'name': name}}
+        scheduler = app.scheduler
+        scheduler.hpa.create(
+            app_id, name, app_type='worker', target=target,
+            min=2, max=5, cpu_percent=45)
+
+        with mock.patch.object(
+                App, 'scheduler', new_callable=mock.PropertyMock,
+                return_value=scheduler), \
+                mock.patch.object(
+                    scheduler.hpa, 'delete',
+                    side_effect=KubeException('delete failed')), \
+                self.assertRaises(ServiceUnavailable) as raised:
+            app.sync_autoscale()
+
+        self.assertIn('delete failed', str(raised.exception))
+
     def test_sync_autoscale_accepts_already_absent_hpa(self, mock_requests):
         app_id = self.create_app()
         app = App.objects.get(id=app_id)
+        name = f'{app_id}-worker'
+        target = {'apiVersion': 'apps/v1', 'kind': 'Deployment',
+                  'metadata': {'name': name}}
+        scheduler = app.scheduler
+        scheduler.hpa.create(
+            app_id, name, app_type='worker', target=target,
+            min=2, max=5, cpu_percent=45)
+        get = scheduler.hpa.get
+        delete = scheduler.hpa.delete
 
-        app.sync_autoscale()
+        def get_then_delete(namespace, hpa_name=None, **kwargs):
+            response = get(namespace, hpa_name, **kwargs)
+            if hpa_name is None:
+                delete(namespace, name)
+            return response
 
+        with mock.patch.object(
+                App, 'scheduler', new_callable=mock.PropertyMock,
+                return_value=scheduler), \
+                mock.patch.object(scheduler.hpa, 'get', side_effect=get_then_delete):
+            app.sync_autoscale()
+
+        response = scheduler.hpa.get(app_id, name, ignore_exception=True)
+        self.assertEqual(response.status_code, 404)
         self.assertFalse(app.appsettings_set.latest().autoscale)
 
     def test_failed_autoscale_can_be_retried(self, mock_requests):

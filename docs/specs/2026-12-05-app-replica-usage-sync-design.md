@@ -240,10 +240,11 @@ is recoverable. Backfill must not exceed available metrics retention. Automatic
 lookback uses the Plan active at the target hour. It skips an hour and raises an
 exception when `App.updated` is later than the target hour boundary, because this
 iteration has no historical Workspace snapshot with which to prove attribution
-unchanged. The daily `load_db_state_to_k8s.save_apps()` provisioning pass preserves
-`App.updated` so its maintenance save cannot permanently exclude an hour from
-lookback retry. Operators resolve real Plan/Workspace changes through explicit
-manual adjustment rather than moving historical Usage to a current identity.
+unchanged. The daily `load_db_state_to_k8s` command reconciles through
+`App.reconcile_to_k8s()` without saving App, so it leaves `App.updated` unchanged and
+cannot permanently exclude an hour from lookback retry. Operators resolve real
+Plan/Workspace changes through explicit manual adjustment rather than moving historical
+Usage to a current identity.
 
 Explicit manual backfill may extend beyond the local delivered-outbox retention
 when the events remain within VictoriaMetrics retention. At that point local

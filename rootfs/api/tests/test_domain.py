@@ -13,7 +13,6 @@ from api.models.base import PTYPE_WEB
 from api.models.domain import Domain
 from api.models.gateway import Gateway
 from api.exceptions import ServiceUnavailable
-from api.management.commands.load_db_state_to_k8s import Command
 from api.tests import DryccTestCase
 
 import idna
@@ -327,7 +326,7 @@ class DomainTest(DryccTestCase):
         self.assertEqual(
             certificate['spec']['dnsNames'], ['first.example.com', 'second.example.com'])
 
-        Command().save_apps()
+        App.objects.get(id=self.app_id).reconcile_to_k8s()
 
         certificate = app.scheduler.certificate.get(
             self.app_id, f'{self.app_id}-auto-tls').json()

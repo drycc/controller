@@ -1,9 +1,12 @@
+from unittest import mock
+
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.exceptions import SuspiciousOperation
 
 from api.models.app import App
 from api.models.certificate import Certificate
+from api.models.domain import Domain
 from api.tests import TEST_ROOT, DryccTestCase
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -79,6 +82,40 @@ class CertificateTest(DryccTestCase):
             }
         )
         self.assertEqual(response.status_code, 201, response.data)
+
+    def test_reconcile_to_k8s_attaches_current_domains_without_model_save(self):
+        certificate = Certificate.objects.create(
+            name='random-test-cert',
+            app=self.app,
+            certificate=self.cert,
+            key=self.key,
+        )
+        domains = [
+            Domain.objects.create(
+                app=self.app,
+                domain=domain,
+                ptype='web',
+                certificate=certificate,
+            )
+            for domain in ('first.example.com', 'second.example.com')
+        ]
+        Domain.objects.create(app=self.app, domain='unrelated.example.com', ptype='web')
+
+        with (
+            mock.patch.object(Certificate, 'save', autospec=True) as save,
+            mock.patch.object(
+                Certificate, 'attach_in_kubernetes', autospec=True) as attach,
+            mock.patch('api.models.certificate.get_object_or_404') as get_domain,
+        ):
+            self.assertIsNone(certificate.reconcile_to_k8s())
+
+        save.assert_not_called()
+        get_domain.assert_not_called()
+        self.assertEqual(attach.call_count, len(domains))
+        self.assertEqual(
+            {call.args[1] for call in attach.call_args_list},
+            set(domains),
+        )
 
     def test_update_certificate(self):
         """Tests update of a certificate."""

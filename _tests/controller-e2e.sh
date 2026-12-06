@@ -71,6 +71,7 @@ scenario_install() {
   kubectl -n drycc get serviceaccount drycc-controller > /dev/null
   kubectl get clusterrole drycc:drycc-controller > /dev/null
   kubectl get clusterrolebinding drycc:drycc-controller > /dev/null
+  python3 "$SCRIPT_DIR/e2e_client.py" install
 }
 scenario_auth() {
   python3 "$SCRIPT_DIR/e2e_client.py" auth
@@ -146,9 +147,9 @@ main() {
     E2E_ONLY=${2:?scenario name required}
   fi
 
+  local scenario status
   trap cleanup EXIT
   trap 'status=$?; dump_diagnostics; exit "$status"' ERR
-  local scenario
   while IFS= read -r scenario; do
     if ! declare -F "scenario_${scenario//-/_}" > /dev/null; then
       fail "unknown scenario: $scenario"

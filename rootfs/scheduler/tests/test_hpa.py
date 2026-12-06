@@ -168,6 +168,44 @@ class HorizontalPodAutoscalersTest(TestCase):
         deployment = self.scheduler.deployment.get(self.namespace, name).json()
         self.assertEqual(deployment['status']['availableReplicas'], 4)
 
+    def test_patch_preserves_unmanaged_fields(self):
+        name = self.create()
+        deployment = self.scheduler.deployment.get(self.namespace, name).json()
+        archive = '{"spec":{"behavior":{"scaleUp":null}}}'
+        behavior = {'scaleUp': {'selectPolicy': 'Disabled'}}
+        self.scheduler.hpa.patch(
+            self.namespace,
+            name,
+            manifest={
+                'metadata': {
+                    'labels': {'example.com/owner': 'platform'},
+                    'annotations': {'drycc.cc/archive': archive},
+                },
+                'spec': {'behavior': behavior},
+            },
+        )
+        manifest = self.scheduler.hpa.manifest(
+            self.namespace,
+            name,
+            app_type='web',
+            target=deployment,
+            min=3,
+            max=6,
+            cpu_percent=55,
+        )
+
+        self.scheduler.hpa.patch(self.namespace, name, manifest=manifest)
+
+        hpa = self.scheduler.hpa.get(self.namespace, name).json()
+        self.assertEqual(hpa['spec']['minReplicas'], 3)
+        self.assertEqual(hpa['spec']['maxReplicas'], 6)
+        self.assertEqual(hpa['spec']['targetCPUUtilizationPercentage'], 55)
+        self.assertEqual(hpa['spec'].get('behavior'), behavior)
+        self.assertEqual(
+            hpa['metadata']['labels'].get('example.com/owner'), 'platform')
+        self.assertEqual(
+            hpa['metadata']['annotations'].get('drycc.cc/archive'), archive)
+
     def test_delete_failure(self):
         # test failure
         with self.assertRaises(
