@@ -67,6 +67,23 @@ spec:
             - name: controller-config
               readOnly: false
               mountPath: /etc/controller
+          - image: {{.Values.imageRegistry}}/{{.Values.imageOrg}}/controller:{{.Values.imageTag}}
+            imagePullPolicy: {{.Values.imagePullPolicy}}
+            name: drycc-controller-cleanup-app-namespaces
+            {{- if .Values.diagnosticMode.enabled }}
+            command: {{- include "common.tplvalues.render" (dict "value" .Values.diagnosticMode.command "context" $) | nindent 12 }}
+            args: {{- include "common.tplvalues.render" (dict "value" .Values.diagnosticMode.args "context" $) | nindent 12 }}
+            {{- else }}
+            args:
+              - /bin/bash
+              - -c
+              - python /workspace/manage.py cleanup_app_namespaces
+            {{- end }}
+            {{- include "controller-job.envs" . | indent 12 }}
+            volumeMounts:
+            - name: controller-config
+              readOnly: false
+              mountPath: /etc/controller
           volumes:
           - name: controller-config
             configMap:

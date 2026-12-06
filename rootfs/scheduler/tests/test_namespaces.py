@@ -45,6 +45,76 @@ class NamespacesTest(TestCase):
         # subclassed function does all the checking
         self.create_namespace()
 
+    def test_patch_namespace_merges_metadata(self):
+        namespace = generate_random_name()
+        scheduler = scheduler_mock.MockSchedulerClient(
+            settings.SCHEDULER_URL,
+            metadata={
+                'labels': {
+                    'drycc.cc/app': 'test-app',
+                    'drycc.cc/workspace': 'source-workspace',
+                    'example.com/custom': 'keep',
+                },
+                'annotations': {
+                    'app.kubernetes.io/managed-by': 'drycc',
+                    'drycc.cc/app': 'test-app',
+                    'drycc.cc/workspace': 'source-workspace',
+                    'example.com/custom': 'keep',
+                },
+            },
+        )
+        scheduler.ns.create(namespace)
+        scheduler.metadata['labels']['drycc.cc/workspace'] = 'target-workspace'
+        scheduler.metadata['annotations']['drycc.cc/workspace'] = 'target-workspace'
+
+        response = scheduler.ns.patch(namespace, manifest={
+            'metadata': {
+                'labels': {'drycc.cc/workspace': 'target-workspace'},
+                'annotations': {'drycc.cc/workspace': 'target-workspace'},
+            },
+        })
+
+        data = response.json()
+        self.assertEqual(response.status_code, 200, data)
+        self.assertEqual(data['metadata']['name'], namespace)
+        self.assertEqual(data['metadata']['labels'], {
+            'heritage': 'drycc',
+            'drycc.cc/app': 'test-app',
+            'drycc.cc/workspace': 'target-workspace',
+            'example.com/custom': 'keep',
+        })
+        self.assertEqual(data['metadata']['annotations'], {
+            'app.kubernetes.io/managed-by': 'drycc',
+            'drycc.cc/app': 'test-app',
+            'drycc.cc/workspace': 'target-workspace',
+            'example.com/custom': 'keep',
+        })
+
+    def test_patch_namespace_missing_raises(self):
+        with self.assertRaises(KubeHTTPException) as raised:
+            self.scheduler.ns.patch('doesnotexist', manifest={'metadata': {}})
+        self.assertEqual(raised.exception.response.status_code, 404)
+
+    def test_patch_namespace_empty_manifest_preserves_metadata(self):
+        before = self.scheduler.ns.get(self.namespace).json()
+        response = self.scheduler.ns.patch(self.namespace)
+        self.assertEqual(response.json(), before)
+
+    def test_get_namespaces_with_label_exists(self):
+        namespace = generate_random_name()
+        scheduler = scheduler_mock.MockSchedulerClient(
+            settings.SCHEDULER_URL,
+            metadata={'labels': {'drycc.cc/app': 'test-app'}},
+        )
+        scheduler.ns.create(namespace)
+
+        response = scheduler.ns.get(labels={'drycc.cc/app': None})
+
+        data = response.json()
+        self.assertEqual(response.status_code, 200, data)
+        self.assertEqual(
+            [item['metadata']['name'] for item in data['items']], [namespace])
+
     def test_get_namespaces(self):
         response = self.scheduler.ns.get()
         data = response.json()

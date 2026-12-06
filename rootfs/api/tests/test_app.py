@@ -11,11 +11,12 @@ import random
 import requests
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.db import transaction
+from django.db import connections, transaction
 from django.test.utils import override_settings
 from kombu.exceptions import OperationalError
 
@@ -30,6 +31,7 @@ from api.models.service import Service
 from api.models.workspace import Workspace, WorkspaceMember
 from api.models.usage import UsageOutbox
 from scheduler import KubeException, KubeHTTPException
+from scheduler.resources.namespace import Namespace
 
 from api.exceptions import DryccException, ServiceUnavailable
 from api.tests import adapter, DryccTestCase, DryccTransactionTestCase
@@ -665,6 +667,13 @@ class AppTest(DryccTestCase):
 
     def test_transfer_api_success(self, mock_requests):
         app_id = self.create_app(name='appxferok')
+        app = App.objects.get(id=app_id)
+        app.scheduler.ns.patch(app_id, manifest={
+            'metadata': {
+                'labels': {'example.com/custom': 'keep'},
+                'annotations': {'example.com/custom': 'keep'},
+            },
+        })
         response = self.client.post('/v2/workspaces', {
             'id': 'wstarget',
             'email': 'target@example.com',
@@ -679,6 +688,38 @@ class AppTest(DryccTestCase):
 
         app = App.objects.get(id=app_id)
         self.assertEqual(app.workspace.id, 'wstarget')
+        metadata = app.scheduler.ns.get(app_id).json()['metadata']
+        self.assertEqual(metadata['labels']['drycc.cc/workspace'], 'wstarget')
+        self.assertEqual(metadata['annotations']['drycc.cc/workspace'], 'wstarget')
+        self.assertEqual(metadata['labels']['example.com/custom'], 'keep')
+        self.assertEqual(metadata['annotations']['example.com/custom'], 'keep')
+        self.assertEqual(metadata['labels']['heritage'], 'drycc')
+        self.assertEqual(metadata['labels']['drycc.cc/app'], app_id)
+        self.assertEqual(
+            metadata['annotations']['app.kubernetes.io/managed-by'], 'drycc')
+
+        response = self.client.patch(
+            f'/v2/apps/{app_id}', {'workspace': 'wstarget'})
+        self.assertEqual(response.status_code, 204, response.data)
+
+    def test_transfer_namespace_patch_failure_restores_workspace(self, mock_requests):
+        app_id = self.create_app(name='appxferfail')
+        original_workspace = App.objects.get(id=app_id).workspace.id
+        failure = KubeHTTPException(
+            scheduler_response(500, reason='Internal Error'), 'patch Namespace')
+
+        with mock.patch.object(
+                Namespace, 'patch', autospec=True, side_effect=failure), \
+                mock.patch.object(Namespace, 'delete', autospec=True) as delete:
+            response = self.client.patch(
+                f'/v2/apps/{app_id}', {'workspace': self._ensure_workspace_admin('wsxfail')})
+
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertEqual(App.objects.get(id=app_id).workspace.id, original_workspace)
+        delete.assert_not_called()
+        metadata = App.objects.get(id=app_id).scheduler.ns.get(app_id).json()['metadata']
+        self.assertEqual(metadata['labels']['drycc.cc/workspace'], original_workspace)
+        self.assertEqual(metadata['annotations']['drycc.cc/workspace'], original_workspace)
 
     def test_transfer_api_requires_workspace(self, mock_requests):
         app_id = self.create_app(name='appxferreqws')
@@ -1541,6 +1582,57 @@ class AppTest(DryccTestCase):
         app_ids = [app['id'] for app in response.data['results']]
         self.assertIn('app-search01', app_ids)
         self.assertNotIn('app-search02', app_ids)
+
+
+@requests_mock.Mocker(real_http=True, adapter=adapter)
+class AppTransferConcurrencyTest(DryccTransactionTestCase):
+    fixtures = ['tests.json']
+
+    def setUp(self):
+        self.user = User.objects.get(username='autotest')
+        self.token = self.get_or_create_token(self.user)
+        self.client.credentials(HTTP_AUTHORIZATION='Token ' + self.token)
+        self.workspace_id = self._ensure_workspace_admin(self._default_workspace_id())
+        self.target_a = Workspace.objects.create(id='wsracea', email='wsracea@example.com')
+        self.target_b = Workspace.objects.create(id='wsraceb', email='wsraceb@example.com')
+        self.app_id = self.create_app('transfer-race')
+
+    def tearDown(self):
+        cache.clear()
+        connections.close_all()
+
+    def test_concurrent_transfers_cannot_overwrite_newer_workspace(self, mock_requests):
+        app_a = App.objects.get(id=self.app_id)
+        app_b = App.objects.get(id=self.app_id)
+        a_patch_attempted = threading.Event()
+        b_saved = threading.Event()
+        original_patch = App._patch_namespace_workspace
+
+        def patch_workspace(app, workspace_id):
+            if workspace_id == self.target_a.id:
+                a_patch_attempted.set()
+                b_saved.wait(timeout=2)
+                raise ServiceUnavailable('injected transfer A failure')
+            if workspace_id == self.target_b.id:
+                b_saved.set()
+            return original_patch(app, workspace_id)
+
+        with mock.patch.object(
+                App, '_patch_namespace_workspace', autospec=True,
+                side_effect=patch_workspace):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                future_a = executor.submit(app_a.transfer_to, self.target_a)
+                self.assertTrue(a_patch_attempted.wait(timeout=10))
+                future_b = executor.submit(app_b.transfer_to, self.target_b)
+                with self.assertRaises(ServiceUnavailable):
+                    future_a.result(timeout=10)
+                future_b.result(timeout=10)
+
+        app = App.objects.get(id=self.app_id)
+        self.assertEqual(app.workspace.id, self.target_b.id)
+        metadata = app.scheduler.ns.get(app.id).json()['metadata']
+        self.assertEqual(metadata['labels']['drycc.cc/workspace'], self.target_b.id)
+        self.assertEqual(metadata['annotations']['drycc.cc/workspace'], self.target_b.id)
 
 
 class AppWorkspaceModelTest(DryccTransactionTestCase):

@@ -176,6 +176,8 @@ def app_changed_handle(sender, instance: App, created=False, update_fields=None,
 
 @receiver(post_save, sender=TLS)
 def tls_changed_handle(sender, instance: TLS, created=False, update_fields=None, **kwargs):
+    if not getattr(instance, '_refresh_networking', True):
+        return
     issuer = created or bool(update_fields and "issuer" in update_fields)
     https_enforced = created or bool(update_fields and "https_enforced" in update_fields)
     certificates = created or bool(update_fields and "certs_auto_enabled" in update_fields)

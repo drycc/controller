@@ -606,7 +606,7 @@ def filter_data(filters, path):
 
             elif (
                 label not in item['metadata']['labels'] or
-                item['metadata']['labels'][label] != value
+                (value is not None and item['metadata']['labels'][label] != value)
             ):
                 add = False
                 continue
@@ -659,6 +659,7 @@ def prepare_query_filters(query):
                         # set based requirement
                         matches = labelRegex.match(item)
                         if matches is None:
+                            filters['labels'][item] = None
                             continue
 
                         # split and strip spaces
@@ -934,6 +935,13 @@ def patch(request, context):  # noqa: C901
         return {}
 
     data = request.json()
+
+    if resource_type == 'namespaces':
+        data = merge_patch(item, data)
+        cache.set(url, data, None)
+        context.status_code = 200
+        context.reason = 'OK'
+        return data
 
     # merge new data into old but keep labels separate in case they changed
     if resource_type != 'horizontalpodautoscalers' and \
