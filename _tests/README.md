@@ -41,9 +41,13 @@ _tests/controller-e2e.sh --list | grep -qx install
 
 ```bash
 make test              # style + unit only
-make test-e2e          # core profile
-make test-e2e-extended # extended profile
+make test-e2e-harness  # shell-only diagnostics regression
+make test-e2e          # harness + core profile
+make test-e2e-extended # harness + extended profile
 ```
+
+The harness regression uses command doubles and needs neither kind nor a Kubernetes
+cluster. Both cluster profiles run it before creating or using a cluster.
 
 CI runs `e2e-smoke` (core) on pull requests, pushes, tags, and cron, and
 `e2e-extended` on pushes, tags, and cron. Both reuse the same Woodpecker exec

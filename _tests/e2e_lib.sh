@@ -426,7 +426,7 @@ wait_for_webhook() {
   kubectl delete namespace e2e-webhook-probe --wait=true > /dev/null 2>&1
 }
 
-dump_diagnostics() {
+dump_diagnostics() (
   trap - ERR
   set +e
   local dir="$E2E_TMP/diagnostics"
@@ -447,7 +447,8 @@ dump_diagnostics() {
     tail -20 "$dir/all.txt" >&2
     tail -20 "$dir/api.log" >&2
   fi
-}
+  return 0
+)
 
 cleanup() {
   set +e

@@ -667,6 +667,7 @@ cd rootfs
 make test          # style + unit
 make test-style    # flake8 + shellcheck
 make test-unit     # Django unit tests
+make test-e2e-harness  # shell-only E2E diagnostics regression (no cluster)
 make test-e2e      # core E2E profile (PR gate)
 make test-e2e-extended  # full E2E profile
 ```
