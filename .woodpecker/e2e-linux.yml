@@ -8,6 +8,7 @@ steps:
 - name: e2e-smoke
   image: bash
   commands:
+  - bash _tests/e2e-harness-test.sh
   - PROFILE=core _tests/controller-e2e.sh
   environment: &e2e-env
     CODENAME:
@@ -24,6 +25,7 @@ steps:
 - name: e2e-extended
   image: bash
   commands:
+  - bash _tests/e2e-harness-test.sh
   - PROFILE=extended _tests/controller-e2e.sh
   environment: *e2e-env
   when:
