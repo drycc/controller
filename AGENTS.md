@@ -598,14 +598,15 @@ Resources are auto-registered and accessible via `scheduler_client.<plural_name>
 ## CronJob Conventions
 
 - Controller schedules reusable cadence buckets in `controller-cronjob-quarter.yaml`
-  (`*/15 * * * *` by default), `controller-cronjob-hourly.yaml`, and
-  `controller-cronjob-daily.yaml`. Add new 15-minute work to the quarter template
-  instead of creating another 15-minute schedule.
+  (fixed `*/15 * * * *` schedule, no dedicated Chart value),
+  `controller-cronjob-hourly.yaml`, and `controller-cronjob-daily.yaml`. Add new
+  15-minute work to the quarter template instead of creating another 15-minute
+  schedule.
 - Usage outbox recovery and `sync_app_replicas` currently run as containers in the
   quarter CronJob. The quarter job always renders because replica synchronization is
   a community feature; the Usage recovery command is safe when
-  `WORKFLOW_MANAGER_URL` is unset. Keep `concurrencyPolicy: Forbid` and expose the
-  cadence through `quarter.schedule`.
+  `WORKFLOW_MANAGER_URL` is unset. Keep `concurrencyPolicy: Forbid` and the fixed
+  `*/15 * * * *` schedule.
 - Do not move hourly usage producers or daily reconciliation into the quarter CronJob;
   their schedules collect different time windows.
 
@@ -833,7 +834,7 @@ logger = logging.getLogger(__name__)
   `IS DISTINCT FROM`, and `archived = FALSE`. Do not replace this with a
   whole-structure ORM `bulk_update()`.
 - `sync_app_replicas` runs in the shared quarter CronJob with
-  `concurrencyPolicy: Forbid`; `quarter.schedule` controls its cadence and
+  `concurrencyPolicy: Forbid` and a fixed `*/15 * * * *` schedule;
   `DRYCC_APP_REPLICA_SYNC_BATCH_SIZE` controls batching. It explicitly reads and
   writes the primary database.
 - Admission handlers remain best-effort mirrors. Dry-run requests do not write,

@@ -60,6 +60,8 @@ scenario_install() {
   kubectl -n drycc exec deployment/drycc-controller-api -- curl -fsS localhost:8000/readiness
   [ "$(kubectl -n drycc get cronjob -o name | wc -l)" -ge 2 ]
   kubectl -n drycc get cronjob drycc-controller-cronjob-quarter > /dev/null
+  [ "$(kubectl -n drycc get cronjob drycc-controller-cronjob-quarter \
+    -o jsonpath='{.spec.schedule}')" = "*/15 * * * *" ]
   kubectl -n drycc get cronjob drycc-controller-cronjob-quarter \
     -o jsonpath='{.spec.jobTemplate.spec.template.spec.containers[*].name}' \
     | grep -q 'drycc-controller-sync-app-replicas'
