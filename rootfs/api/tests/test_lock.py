@@ -6,11 +6,12 @@ import uuid
 from unittest.mock import patch
 
 from django.core.cache import cache, caches
+from django.db import connection
 from django.test import override_settings
 
-from api.locks import CacheLock, DeployLock
+from api.locks import CacheLock, DeployLock, SessionAdvisoryLock
 from api.tasks import run_pipeline
-from api.tests import DryccTestCase
+from api.tests import DryccTestCase, DryccTransactionTestCase
 
 
 REDIS_CACHES = {
@@ -37,6 +38,49 @@ def legacy_release(key, ptypes):
         if ptype in value:
             value.remove(ptype)
     cache.set(key, value)
+
+
+class TestSessionAdvisoryLock(DryccTransactionTestCase):
+
+    def setUp(self):
+        self.assertEqual(connection.vendor, 'postgresql')
+        self.lock_class = SessionAdvisoryLock
+
+    def tearDown(self):
+        connection.close()
+
+    @staticmethod
+    def acquire_in_session(lock, blocking=True, timeout=1):
+        try:
+            acquired = lock.acquire(blocking=blocking, timeout=timeout)
+            if acquired:
+                lock.release()
+            return acquired
+        finally:
+            connection.close()
+
+    def test_contender_is_excluded_until_holder_releases(self):
+        key = f'test-session-lock-{uuid.uuid4().hex}'
+        holder = self.lock_class(key)
+        contender = self.lock_class(key)
+        self.assertTrue(holder.acquire(blocking=False))
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                nonblocking = executor.submit(
+                    self.acquire_in_session, contender, False, 0)
+                self.assertFalse(nonblocking.result(timeout=5))
+                blocked = executor.submit(self.acquire_in_session, contender, True, 0.05)
+                self.assertFalse(blocked.result(timeout=5))
+                # The contender's wait bound must not expire the holder's lock.
+                still_locked = executor.submit(
+                    self.acquire_in_session, contender, False, 0)
+                self.assertFalse(still_locked.result(timeout=5))
+        finally:
+            holder.release()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            acquired = executor.submit(self.acquire_in_session, contender, False, 0)
+            self.assertTrue(acquired.result(timeout=5))
 
 
 class TestLock(DryccTestCase):

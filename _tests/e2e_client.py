@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Controller E2E REST and Kubernetes assertions (Python stdlib only)."""
+import concurrent.futures
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -78,6 +80,12 @@ def kubectl_json(kind, name=None, namespace=None):
         args.extend(["-n", namespace])
     args.extend(["-o", "json"])
     return json.loads(run_kubectl(*args))
+
+
+def kubectl_json_if_exists(kind, name, namespace):
+    output = run_kubectl(
+        "get", kind, name, "-n", namespace, "--ignore-not-found", "-o", "json")
+    return json.loads(output) if output else None
 
 
 class raises:
@@ -642,6 +650,49 @@ def run_manage_command(command):
         "/workspace/.venv/bin/python", "/workspace/manage.py", command)
 
 
+def run_concurrent_archive_and_reconcile(api, app):
+    start = threading.Barrier(3)
+
+    def archive():
+        start.wait()
+        api.post(f"/v2/apps/{app}/archive")
+
+    def reconcile():
+        start.wait()
+        run_manage_command("load_db_state_to_k8s")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(archive), executor.submit(reconcile)]
+        start.wait()
+        for future in futures:
+            future.result(timeout=180)
+
+
+def assert_archived_deployment_if_present(app, replicas):
+    deployment = kubectl_json_if_exists("deployment", f"{app}-web", app)
+    if deployment is None:
+        return
+    assert deployment["spec"]["replicas"] == 0, deployment
+    annotations = deployment["metadata"].get("annotations", {})
+    restore = json.loads(annotations["drycc.cc/archive"])
+    assert restore == {"spec": {"replicas": replicas}}, restore
+
+
+def assert_archived_hpa_if_present(app):
+    hpa = kubectl_json_if_exists("hpa", f"{app}-web", app)
+    if hpa is None:
+        return
+    assert hpa["spec"]["minReplicas"] == 1, hpa
+    assert hpa["spec"]["maxReplicas"] == 3, hpa
+    scale_up = hpa["spec"].get("behavior", {}).get("scaleUp", {})
+    assert scale_up.get("selectPolicy") == "Disabled", hpa
+    annotations = hpa["metadata"].get("annotations", {})
+    restore = json.loads(annotations["drycc.cc/archive"])
+    behavior = restore.get("spec", {}).get("behavior", {})
+    assert "scaleUp" in behavior, restore
+    assert behavior["scaleUp"] is None or isinstance(behavior["scaleUp"], dict), restore
+
+
 def usage_lines():
     output = run_kubectl(
         "exec", "deployment/passport-manager-stub", "-n", "drycc", "--",
@@ -774,6 +825,29 @@ def reconcile():
             "metadata": {"annotations": {"drycc.cc/archive": None}},
             "spec": {"behavior": None},
         }))
+
+    # Either reconcile creates first and archive archives that exact object, or
+    # archive wins and reconcile creates nothing. Both orders must be safe.
+    run_kubectl("-n", app, "delete", "deployment", f"{app}-web")
+    run_concurrent_archive_and_reconcile(api, app)
+    assert_archived_deployment_if_present(app, 2)
+    assert_archived_hpa_if_present(app)
+    api.post(f"/v2/apps/{app}/unarchive")
+    run_daily_reconcile()
+    wait_deployment_replicas(app, "web", 2, timeout=180)
+    wait_hpa(app, "web", 1, 3, timeout=180)
+
+    # Repeat with a desired-but-missing HPA. No enabled, unannotated HPA may
+    # survive in the archived namespace regardless of which call wins.
+    run_kubectl("-n", app, "delete", "hpa", f"{app}-web")
+    run_concurrent_archive_and_reconcile(api, app)
+    assert_archived_deployment_if_present(app, 2)
+    assert_archived_hpa_if_present(app)
+    api.post(f"/v2/apps/{app}/unarchive")
+    run_daily_reconcile()
+    wait_deployment_replicas(app, "web", 2, timeout=180)
+    wait_hpa(app, "web", 1, 3, timeout=180)
+
     api.post(f"/v2/apps/{app}/archive")
     archived_hpa = kubectl_json("hpa", f"{app}-web", app)
     assert "drycc.cc/archive" in archived_hpa["metadata"]["annotations"]

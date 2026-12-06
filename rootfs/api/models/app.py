@@ -36,7 +36,7 @@ from django.db.models import F, Func, Value, JSONField
 from django.contrib.auth import get_user_model
 from rest_framework.exceptions import ValidationError
 
-from api.locks import AdvisoryLock, CacheLock, DeployLock
+from api.locks import AdvisoryLock, CacheLock, DeployLock, SessionAdvisoryLock
 from api.utils import (
     apply_tasks,
     get_httpclient,
@@ -119,6 +119,10 @@ class AppBaseMixin:
     def lock(self):
         """Acquire distributed lock for this app."""
         return CacheLock(f"app:lock:{self.id}")
+
+    def lifecycle_lock(self):
+        """Serialize archive, unarchive and reconciliation for this app."""
+        return SessionAdvisoryLock(f'app:lifecycle:{self.id}')
 
     def check_ptypes(self, ptypes: set):
         """Check available procfile types."""
@@ -260,7 +264,7 @@ class LifecycleMixin(AppBaseMixin):
 
     def archive(self):
         """Archive all supported workloads in the app namespace."""
-        lock = self.lock()
+        lock = self.lifecycle_lock()
         if not lock.acquire():
             raise ServiceUnavailable(f"could not acquire app lock for {self.id}")
         try:
@@ -278,7 +282,7 @@ class LifecycleMixin(AppBaseMixin):
 
     def unarchive(self):
         """Restore workloads archived in the app namespace."""
-        lock = self.lock()
+        lock = self.lifecycle_lock()
         if not lock.acquire():
             raise ServiceUnavailable(f"could not acquire app lock for {self.id}")
         try:
@@ -1585,50 +1589,58 @@ class StateMixin(AppBaseMixin):
 
     def reconcile_to_k8s(self) -> None:
         """Reconcile owned Kubernetes state without maintenance model saves."""
-        self.refresh_from_db(fields=['archived'])
-        if self.archived:
-            return
+        lock = self.lifecycle_lock()
+        if not lock.acquire():
+            raise ServiceUnavailable(f"could not acquire app lock for {self.id}")
+        try:
+            self.refresh_from_db(fields=['archived'])
+            if self.archived:
+                return
 
-        # Missing initialization rows are invariant failures, not recovery work.
-        self.config_set.latest()
-        self.release_set.latest()
-        self.appsettings_set.latest()
-        self.tls_set.latest()
+            # Missing initialization rows are invariant failures, not recovery work.
+            self.config_set.latest()
+            self.release_set.latest()
+            self.appsettings_set.latest()
+            self.tls_set.latest()
 
-        operations = [('infrastructure', self._ensure_infrastructure_to_k8s)]
-        operations.extend(
-            ('volume', volume.reconcile_to_k8s) for volume in self.volume_set.all())
-        operations.extend(
-            ('service', service.reconcile_to_k8s) for service in self.service_set.all())
-        operations.append(('networking', functools.partial(
-            self.refresh_networking,
-            issuer=True,
-            certificate=True,
-            gateways=True,
-            routes=True,
-            prune_routes=True,
-        )))
-        operations.extend(
-            ('certificate', certificate.reconcile_to_k8s)
-            for certificate in self.certificate_set.all())
-        operations.extend([
-            ('deployment', self.state_to_k8s),
-            ('autoscale', self.sync_autoscale),
-        ])
+            operations = [('infrastructure', self._ensure_infrastructure_to_k8s)]
+            operations.extend(
+                ('volume', volume.reconcile_to_k8s) for volume in self.volume_set.all())
+            operations.extend(
+                ('service', service.reconcile_to_k8s) for service in self.service_set.all())
+            operations.append(('networking', functools.partial(
+                self.refresh_networking,
+                issuer=True,
+                certificate=True,
+                gateways=True,
+                routes=True,
+                prune_routes=True,
+            )))
+            operations.extend(
+                ('certificate', certificate.reconcile_to_k8s)
+                for certificate in self.certificate_set.all())
+            operations.extend([
+                ('deployment', self.state_to_k8s),
+                ('autoscale', self.sync_autoscale),
+            ])
 
-        error = None
-        for stage, operation in operations:
-            try:
-                operation()
-            except Exception as exc:
-                if stage == 'deployment' and isinstance(exc, AlreadyExists):
-                    logger.debug('App %s has a Deployment in progress; skipping repair', self.id)
-                    continue
-                logger.exception('App reconciliation failed app=%s stage=%s', self.id, stage)
-                if error is None:
-                    error = exc
-        if error is not None:
-            raise error
+            error = None
+            for stage, operation in operations:
+                try:
+                    operation()
+                except Exception as exc:
+                    if stage == 'deployment' and isinstance(exc, AlreadyExists):
+                        logger.debug(
+                            'App %s has a Deployment in progress; skipping repair', self.id)
+                        continue
+                    logger.exception(
+                        'App reconciliation failed app=%s stage=%s', self.id, stage)
+                    if error is None:
+                        error = exc
+            if error is not None:
+                raise error
+        finally:
+            lock.release()
 
     def state_to_k8s(self):
         """Sync app state to Kubernetes."""

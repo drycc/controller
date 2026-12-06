@@ -775,6 +775,15 @@ logger = logging.getLogger(__name__)
   operations and keep it set on failure. Set `archived=False` only after successful restore.
   Do not wrap Kubernetes calls in a database transaction. Scheduler archive/unarchive operations
   are idempotent, while invalid App lifecycle transitions return `Conflict`.
+- `App.lifecycle_lock()` returns a PostgreSQL session-level `SessionAdvisoryLock` on the default
+  connection. `archive()`, `unarchive()` and `reconcile_to_k8s()` must acquire this same lock
+  before lifecycle-state or Kubernetes work and release it in `finally`. Its acquisition timeout
+  is only a wait bound, not a lease TTL; the lock is held until explicit release or session end.
+  Do not add lease renewal or a long database transaction around Kubernetes calls.
+- Reconcile re-reads `archived` only after acquiring the lifecycle lock and returns if archived;
+  lock acquisition failure raises `ServiceUnavailable`, not a successful skip. Recovery takes
+  exactly one lifecycle lock. Keep the stale-archived refreshes in `state_to_k8s()` and
+  `sync_autoscale()` as defense in depth, but never acquire nested lifecycle locks there.
 - `drycc.cc/archive` stores a JSON Merge Patch directly (no schema version or envelope).
   Archive HPA scale-up before scaling workloads to zero; restore workloads before restoring HPA.
   Only set `spec.behavior.scaleUp.selectPolicy: Disabled`; do not delete or recreate HPAs and

@@ -78,8 +78,11 @@ The `install` scenario verifies that only the daily publisher's Python process c
 `DRYCC_DATABASE_ROUTERS`; other CronJob containers do not clear it.
 The `reconcile` scenario checks existing-replica preservation before creating an HPA,
 then verifies Deployment, HTTPRoute and HPA recovery, unmanaged autoscaling/v2 behavior
-and custom/archive metadata, unchanged App `updated`, and archived-App protection.
-These checks use the standard kind environment and need no additional variables.
+and custom/archive metadata, unchanged App `updated`, and archived-App protection. It also
+runs archive and daily reconcile concurrently with a missing Deployment and with a
+desired-but-missing HPA, asserting that no positive unannotated Deployment or enabled
+unannotated HPA survives in the archived namespace. These checks use the standard kind
+environment and need no additional variables.
 
 ## Environment
 

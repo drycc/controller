@@ -165,6 +165,64 @@ class AppArchiveTest(DryccTestCase):
         with self.assertRaises(ImproperlyConfigured):
             viewset.check_object_permissions(request, object())
 
+    def test_archive_lifecycle_lock_failure_is_service_unavailable(self, mock_requests):
+        app = App.objects.get(id=self.create_app('archive-lock-failure'))
+        lifecycle_lock = mock.Mock()
+        lifecycle_lock.acquire.return_value = False
+
+        with (
+            mock.patch.object(
+                App, 'lifecycle_lock', autospec=True,
+                return_value=lifecycle_lock),
+            mock.patch('api.models.app.NamespaceArchiver') as archiver,
+            self.assertRaises(ServiceUnavailable),
+        ):
+            app.archive()
+
+        app.refresh_from_db()
+        self.assertFalse(app.archived)
+        archiver.assert_not_called()
+        lifecycle_lock.release.assert_not_called()
+
+    def test_unarchive_lifecycle_lock_failure_is_service_unavailable(self, mock_requests):
+        app = App.objects.get(id=self.create_app('unarchive-lock-failure'))
+        App.objects.filter(pk=app.pk).update(archived=True)
+        app.archived = True
+        lifecycle_lock = mock.Mock()
+        lifecycle_lock.acquire.return_value = False
+
+        with (
+            mock.patch.object(
+                App, 'lifecycle_lock', autospec=True,
+                return_value=lifecycle_lock),
+            mock.patch('api.models.app.NamespaceArchiver') as archiver,
+            self.assertRaises(ServiceUnavailable),
+        ):
+            app.unarchive()
+
+        app.refresh_from_db()
+        self.assertTrue(app.archived)
+        archiver.assert_not_called()
+        lifecycle_lock.release.assert_not_called()
+
+    def test_reconcile_lifecycle_lock_failure_is_not_a_skip(self, mock_requests):
+        app = App.objects.get(id=self.create_app('reconcile-lock-failure'))
+        lifecycle_lock = mock.Mock()
+        lifecycle_lock.acquire.return_value = False
+
+        with (
+            mock.patch.object(
+                App, 'lifecycle_lock', autospec=True,
+                return_value=lifecycle_lock),
+            mock.patch.object(
+                App, '_ensure_infrastructure_to_k8s', autospec=True) as infrastructure,
+            self.assertRaises(ServiceUnavailable),
+        ):
+            app.reconcile_to_k8s()
+
+        infrastructure.assert_not_called()
+        lifecycle_lock.release.assert_not_called()
+
     def test_archive_failures_keep_archived_state(self, mock_requests):
         app_id = self.create_app(workspace=self.workspace_id)
         app = App.objects.get(id=app_id)
@@ -408,6 +466,8 @@ class AppArchiveTest(DryccTestCase):
         response.json.return_value = {'message': 'not found'}
         scheduler = mock.Mock()
         scheduler.deployment.get.return_value = response
+        lifecycle_lock = mock.Mock()
+        lifecycle_lock.acquire.return_value = True
 
         with (
             mock.patch.object(
@@ -416,15 +476,27 @@ class AppArchiveTest(DryccTestCase):
             mock.patch.object(App, 'refresh_networking', autospec=True),
             mock.patch.object(App, 'sync_autoscale', autospec=True),
             mock.patch.object(
+                App, 'lifecycle_lock', autospec=True,
+                return_value=lifecycle_lock) as lifecycle,
+            mock.patch.object(
                 App, 'create', autospec=True,
                 side_effect=AssertionError('reconciliation initialized App')),
             mock.patch.object(App, '_deploy', autospec=True) as deploy,
+            mock.patch.object(
+                App, 'deploy', autospec=True,
+                side_effect=AssertionError('reconciliation called normal deploy')),
+            mock.patch.object(
+                Release, 'deploy', autospec=True,
+                side_effect=AssertionError('reconciliation called Release.deploy')),
             mock.patch.object(
                 App, '_merge_structure', autospec=True,
                 side_effect=AssertionError('reconciliation merged App.structure')),
         ):
             app.reconcile_to_k8s()
 
+        lifecycle.assert_called_once_with(app)
+        lifecycle_lock.acquire.assert_called_once_with()
+        lifecycle_lock.release.assert_called_once_with()
         deploy.assert_called_once()
         self.assertEqual(app.structure, structure)
         self.assertEqual(App.objects.get(pk=app.pk).structure, structure)

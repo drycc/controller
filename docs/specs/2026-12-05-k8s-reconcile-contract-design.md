@@ -25,8 +25,6 @@ DB-to-Kubernetes reconciliation while preserving normal business writes.
 - No repair of missing default Config, Release, AppSettings or TLS rows. Apps entering
   reconciliation are expected to have completed initialization; broken initialization
   is reported rather than repaired by the daily Kubernetes publisher.
-- No outer App lock around the whole reconcile. Deployment already acquires the same
-  lock internally; strict archive serialization is a separate lifecycle-lock decision.
 
 ## Contract
 
@@ -44,7 +42,8 @@ The contract is not an auto-discovery mechanism. Execution order remains explici
 
 For each non-archived App loaded from the primary database:
 
-1. Re-read lifecycle state and stop if archived.
+1. Acquire the App's session-level lifecycle lock, re-read lifecycle state and stop if
+   archived. Release the lock in `finally` after all recovery stages.
 2. Ensure Namespace, ResourceQuota and NetworkPolicy through a helper shared with
    `App.create()`; do not create default database rows in the recovery path.
 3. Reconcile Volumes and Services through their contract implementations.
@@ -80,8 +79,15 @@ fields. It must preserve `spec.behavior`, `drycc.cc/archive` and other unmanaged
 `sync_autoscale()` re-reads `archived` before any HPA operation. Stale archived App
 instances must not run infrastructure, networking, Deployment or HPA writes.
 
-The existing refresh guards protect against stale objects and reduce races; they do not
-claim strict transactional serialization with archive/unarchive.
+Archive, unarchive and reconciliation share `App.lifecycle_lock()`, a PostgreSQL
+session-level advisory lock on the default connection. Its acquisition timeout is only a
+wait bound, not a lease TTL, and readiness waits cannot expire an already-held lock. Each
+operation releases explicitly in `finally`; session termination is the automatic cleanup
+backstop. No long database transaction or lease-renewal task surrounds Kubernetes calls.
+Reconcile re-reads `archived` after lock acquisition, returns for an archived App and raises
+`ServiceUnavailable` when acquisition fails. The existing refresh guards in
+`state_to_k8s()` and `sync_autoscale()` remain defense in depth without nested lifecycle
+locks, so recovery takes exactly one lifecycle lock and never enters normal deploy.
 
 ## Failure semantics
 
@@ -118,6 +124,8 @@ The existing real-cluster `reconcile` scenario continues to verify HPA, Deployme
 HTTPRoute recovery and archived-App behavior. Extend it to prove that an existing
 Deployment's replicas are not reset and that daily reconciliation does not change the
 App `updated` marker. HPA drift repair must also preserve unmanaged autoscaling/v2
-behavior and custom/archive metadata against the real API server. Install checks prove
-that only the daily publisher process clears `DRYCC_DATABASE_ROUTERS`. Run the complete
-unit suite, style checks and extended E2E profile.
+behavior and custom/archive metadata against the real API server. Concurrent archive and
+daily reconciliation runs cover both missing-Deployment and desired-missing-HPA interleavings;
+either ordered outcome must leave no live unarchived workload or enabled unannotated HPA in
+the archived namespace. Install checks prove that only the daily publisher process clears
+`DRYCC_DATABASE_ROUTERS`. Run the complete unit suite, style checks and extended E2E profile.

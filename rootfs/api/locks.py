@@ -1,4 +1,4 @@
-"""Cache-backed locks used by application and deployment operations."""
+"""Cache and PostgreSQL locks used by application and deployment operations."""
 import time
 import uuid
 
@@ -26,6 +26,31 @@ class AdvisoryLock:
             cursor.execute(f'SELECT {function}(hashtext(%s))', [self.key])
             if blocking:
                 return True
+            return cursor.fetchone()[0]
+
+
+class SessionAdvisoryLock:
+    """A name-keyed PostgreSQL lock held until release or session termination."""
+
+    def __init__(self, key):
+        self.key = key
+
+    def acquire(self, blocking=True, timeout=120):
+        deadline = time.monotonic() + timeout
+        while True:
+            with connection.cursor() as cursor:
+                cursor.execute('SELECT pg_try_advisory_lock(hashtext(%s))', [self.key])
+                acquired = cursor.fetchone()[0]
+            if acquired or not blocking:
+                return acquired
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.1, remaining))
+
+    def release(self):
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT pg_advisory_unlock(hashtext(%s))', [self.key])
             return cursor.fetchone()[0]
 
 
