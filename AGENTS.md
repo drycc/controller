@@ -914,6 +914,6 @@ logger = logging.getLogger(__name__)
   `metadata.name`, `spec.hard`, and `status.used` without transforming keys or quantities.
   Missing quotas return 404.
 - `DRYCC_WORKSPACE_MAX_APPS` is enforced in `App.save()` only for creation and Workspace
-  transfers, using the Workspace `CacheLock` around count-check-save. Do not put this check in
+  transfers, using the Workspace `AdvisoryLock` around count-check-save. Do not put this check in
   `App.create()`, which also runs for existing App deploy and scale operations. Archived Apps
   consume slots, and lowering the limit never deletes existing Apps.

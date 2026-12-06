@@ -147,9 +147,9 @@ main() {
     E2E_ONLY=${2:?scenario name required}
   fi
 
+  local scenario status
   trap cleanup EXIT
   trap 'status=$?; dump_diagnostics; exit "$status"' ERR
-  local scenario
   while IFS= read -r scenario; do
     if ! declare -F "scenario_${scenario//-/_}" > /dev/null; then
       fail "unknown scenario: $scenario"

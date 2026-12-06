@@ -185,3 +185,45 @@ kind E2E.
   explicitly rather than claiming E2E success.
 - [ ] **Step 5: Commit**
   Commit as `test: verify explicit Kubernetes reconciliation contract`.
+
+### Task 6: Integrate main Namespace lifecycle and restore post-deploy ordering
+
+**Files:**
+- Merge: `main` commit `a3d7328d` into the isolated worktree
+- Modify: `rootfs/api/models/app.py`
+- Modify: `rootfs/api/tests/test_app.py`
+- Test: `rootfs/api/tests/test_app_create_rollback.py`
+- Test: `rootfs/api/tests/test_app_namespace_cleanup.py`
+- Test: `rootfs/api/tests/test_app_archive.py`
+- Modify: `AGENTS.md`, `_tests/README.md` and the contract design for the combined behavior
+
+**Interfaces:**
+- Changes `App._ensure_infrastructure_to_k8s(self, creating=False)` to consume main's
+  `_ensure_namespace(creating)` before the existing Quota/NetworkPolicy helpers.
+- Initial `App.create(creating=True)` preserves main's creation conflicts, locks, rollback and
+  explicit TLS refresh; daily recovery uses `creating=False` and never gains cleanup ownership.
+- Normal `App.deploy()` passes the routable-sorted mapping to `_post_deploy()` exactly once;
+  recovery continues to use `_repair_deployments()` without entering `_post_deploy()`.
+
+- [ ] **Step 1: Merge main without committing and resolve the App.create conflict**
+  Use main as the authority for App.save, advisory locks, Namespace identity/lifecycle,
+  transfer and TLS initialization. Add only the infrastructure-helper seam; keep the cleanup
+  container and restrict the empty-router override to the publisher. Commit the merge after
+  the focused creation/cleanup and reconciliation tests pass.
+- [ ] **Step 2: Write a failing normal-deploy ordering regression**
+  On the merged code, assert that post-deploy receives the same routable-sorted ptype order
+  produced by `_deploy()`, executes exactly once, and remains unreachable from recovery. Run
+  the focused test and capture RED on the unsorted mapping.
+- [ ] **Step 3: Restore the ordered mapping with the smallest fix**
+  Share the sorted mapping between normal execution and post-deploy without moving recovery
+  back into post-deploy. Re-run the focused test and relevant App/recovery modules for GREEN.
+- [ ] **Step 4: Reconcile combined documentation**
+  Preserve both AGENTS sections, correct the stale Workspace quota lock description to
+  AdvisoryLock, and keep E2E scenario counts consistent with main's added namespace-cleanup
+  scenario (14 extended scenarios).
+- [ ] **Step 5: Run complete verification on the final commit**
+  Run the complete unit suite, `DEV_REGISTRY=registry.drycc.cc CODENAME=trixie make test-style`,
+  and `make test-e2e-extended`; require all 14 extended scenarios, including namespace-cleanup
+  and reconcile, to pass. Report any unavailable gate explicitly.
+- [ ] **Step 6: Commit the ordering fix and combined documentation**
+  Commit as `fix: preserve deploy post-processing order`.

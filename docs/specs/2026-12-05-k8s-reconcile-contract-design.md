@@ -61,7 +61,9 @@ to create it. Existing valid Releases without a Build keep their current skip be
 ## Resource reuse
 
 - Extract Namespace/Quota/NetworkPolicy provisioning from `App.create()` into
-  `_ensure_infrastructure_to_k8s()`; both creation and recovery call it.
+  `_ensure_infrastructure_to_k8s(creating=False)`. The helper calls `_ensure_namespace(creating)`
+  before the Quota/NetworkPolicy helpers. Initial creation passes `creating=True`; existing
+  saves, deploys and daily recovery use `False`, so recovery never owns initial Namespace cleanup.
 - Move the existing `Volume.save_to_k8s()` and `Service.refresh_k8s_svc()` bodies to
   `reconcile_to_k8s()` and update normal business callers to use the same implementation.
 - `Certificate.reconcile_to_k8s()` iterates its current `domain_set` and reuses

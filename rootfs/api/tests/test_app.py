@@ -1128,6 +1128,61 @@ class AppTest(DryccTestCase):
         self.assertEqual(s['deploy_timeout'], 60)
         self.assertEqual(s['termination_grace_period_seconds'], 90)
 
+    def test_deploy_post_processes_routable_sorted_ptypes_once(self, mock_requests):
+        app = App.objects.get(id=self.create_app('deploy-order'))
+        build = Build.objects.create(
+            app=app, image='autotest/example', stack='heroku-18', sha='a' * 40,
+            procfile={'web': 'node server.js', 'worker': 'node worker.js'})
+        release = Release.objects.create(
+            version=2, app=app, config=app.config_set.latest(), build=build)
+        app.structure = {'web': 1, 'worker': 1}
+        App.objects.filter(pk=app.pk).update(structure=app.structure)
+        observed = []
+
+        def gather(instance, release, app_settings, ptype, replicas, volumes=None):
+            return {'routable': ptype == PTYPE_WEB}
+
+        def build_tasks(instance, deploys, release):
+            observed.append(('deploy', list(deploys)))
+            return []
+
+        def post_deploy(instance, deploys, prev_release, release):
+            observed.append(('post-deploy', list(deploys)))
+
+        with (
+            mock.patch.object(App, 'gather_app_settings', autospec=True, side_effect=gather),
+            mock.patch.object(App, '_preflight_deploy', autospec=True),
+            mock.patch.object(
+                App, '_build_deploy_tasks', autospec=True, side_effect=build_tasks),
+            mock.patch.object(
+                App, '_post_deploy', autospec=True, side_effect=post_deploy) as post,
+            mock.patch.object(App, 'clean', autospec=True),
+            mock.patch.object(Release, 'clean', autospec=True),
+        ):
+            app.deploy(release)
+
+        post.assert_called_once()
+        self.assertEqual(observed, [
+            ('deploy', ['worker', 'web']),
+            ('post-deploy', ['worker', 'web']),
+        ])
+
+    def test_repair_deployments_does_not_post_process(self, mock_requests):
+        app = App.objects.get(id=self.create_app('repair-order'))
+        app.structure = {'web': 1}
+        release = mock.Mock()
+
+        with (
+            mock.patch.object(
+                App, '_gather_app_settings', autospec=True, return_value={'routable': True}),
+            mock.patch.object(App, '_deploy', autospec=True) as deploy,
+            mock.patch.object(App, '_post_deploy', autospec=True) as post,
+        ):
+            app._repair_deployments(release, {'web'})
+
+        deploy.assert_called_once()
+        post.assert_not_called()
+
     def test_deploy_callbacks_do_not_release_unowned_ptypes(self, mock_requests):
         app = App.objects.get(id=self.create_app())
         release = mock.Mock(version_name='v2')

@@ -433,7 +433,8 @@ class DeployMixin(AppBaseMixin):
             deploys[scale_type] = self.gather_app_settings(
                 release, app_settings, scale_type, replicas, volumes=scale_type_volumes
             )
-        self._deploy(deploys, ptypes, prev_release, release, force_deploy, rollback_on_failure)
+        deploys = self._deploy(
+            deploys, ptypes, prev_release, release, force_deploy, rollback_on_failure)
         self._post_deploy(deploys, prev_release, release)
         return app_settings
 
@@ -582,6 +583,7 @@ class DeployMixin(AppBaseMixin):
             err = "(app::deploy): {}".format(e)
             self.log(err, logging.ERROR)
             raise ServiceUnavailable(err) from e
+        return deploys
 
     def _build_deploy_tasks(self, deploys, release):
         tasks = []
