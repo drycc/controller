@@ -173,6 +173,9 @@ class BuildViewSet(ReleasableViewSet):
     serializer_class = serializers.BuildSerializer
 
     def perform_create(self, serializer):
+        image = serializer.validated_data['image']
+        if re.match(r'^(localhost|127\.0\.0\.1)(:\d+)?/', image):
+            raise DryccException('image must not use the loopback address')
         build = serializer.save(app=self.app)
         build.create_release(self.request.user)
 

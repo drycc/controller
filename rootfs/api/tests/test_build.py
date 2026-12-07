@@ -536,18 +536,23 @@ class BuildTest(DryccTransactionTestCase):
         release = build.app.release_set.latest()
         self.assertEqual(release.get_deploy_image(PTYPE_WEB), image)
 
-    def test_build_image_in_registry_err(self, mock_requests):
-        """When the image is already in the drycc registry no pull/tag/push happens"""
+    def test_build_rejects_loopback_image(self, mock_requests):
+        """A user-supplied loopback image creates neither a Build nor a Release."""
         app_id = self.create_app()
+        app = App.objects.get(id=app_id)
+        release_count = app.release_set.count()
+        url = f'/v2/apps/{app_id}/build'
 
-        # post an image as a build using registry hostname
-        url = f"/v2/apps/{app_id}/build"
         for host in ['127.0.0.1', 'localhost', 'localhost:5000', '127.0.0.1:5000']:
-            image = f'{host}/autotest/example'
-            body = {'image': image, 'stack': 'container'}
-            response = self.client.post(url, body)
-            self.assertEqual(response.status_code, 400, response.data)
-            self.assertFalse(Build.objects.filter(app__id=app_id).exists())
+            with self.subTest(host=host):
+                image = f'{host}/autotest/example'
+                body = {'image': image, 'stack': 'container'}
+                response = self.client.post(url, body)
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertEqual(
+                    response.data['error']['message'], 'image must not use the loopback address')
+                self.assertFalse(app.build_set.exists())
+                self.assertEqual(app.release_set.count(), release_count)
 
     def test_build_image_in_registry_with_auth(self, mock_requests):
         """add authentication to the build"""

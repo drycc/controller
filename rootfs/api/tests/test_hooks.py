@@ -237,22 +237,34 @@ class HookTest(DryccTransactionTestCase):
         self.assertIn('release', response.data)
         self.assertIn('version', response.data['release'])
 
-    def test_build_hook_rejects_loopback_image(self, mock_requests):
-        """Loopback images create neither a Build nor a Release via the hook."""
+    def test_build_hook_accepts_on_cluster_proxy_image(self, mock_requests):
+        """The authenticated Builder hook accepts its on-cluster proxy image."""
         app_id = self.create_app()
         app = App.objects.get(id=app_id)
         release_count = app.release_set.count()
+        image = f'127.0.0.1:5555/{app_id}/{app_id}:git-abc1234'
+        url = '/v2/hooks/build'
         body = {'receive_user': 'autotest',
                 'receive_repo': app_id,
-                'image': '127.0.0.1:5000/autotest/example',
+                'image': image,
                 'stack': 'container'}
 
-        self.client.credentials(HTTP_AUTHORIZATION='Bearer autotest')
-        response = self.client.post('/v2/hooks/build', body)
+        # post the build without an auth token
+        self.client.credentials()
+        response = self.client.post(url, body)
+        self.assertEqual(response.status_code, 403, response.data)
 
-        self.assertEqual(response.status_code, 400, response.data)
-        self.assertFalse(app.build_set.exists())
-        self.assertEqual(app.release_set.count(), release_count)
+        # post the build with the service key
+        self.client.credentials(HTTP_AUTHORIZATION='Bearer autotest')
+        response = self.client.post(url, body)
+        self.client.credentials(HTTP_AUTHORIZATION='Token ' + self.token)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIn('release', response.data)
+        self.assertIn('version', response.data['release'])
+        build = app.build_set.get()
+        self.assertEqual(build.image, image)
+        self.assertEqual(app.release_set.count(), release_count + 1)
+        self.assertEqual(app.release_set.latest().build, build)
 
     def test_build_hook_slug_url(self, mock_requests):
         """Test creating a slug_url build via an API Hook"""
