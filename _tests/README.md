@@ -16,6 +16,9 @@ PROFILE=core _tests/controller-e2e.sh
 # Run one scenario
 _tests/controller-e2e.sh --only install
 
+# Run the legacy non-hook Job to hook Job upgrade scenario
+_tests/controller-e2e.sh --only upgrade-job
+
 # Development: reuse a fixed kind cluster
 E2E_REUSE=1 _tests/controller-e2e.sh --only deploy-scale
 
@@ -32,7 +35,7 @@ _tests/controller-e2e.sh --list | grep -qx install
 ## Profiles
 
 - `core` (default): install, auth, app lifecycle, deploy/scale, admission,
-  archive, and resource quota. This is the PR gate.
+  archive, resource quota, and the legacy upgrade Job migration. This is the PR gate.
 - `extended`: adds networking, NFS and OSS/CSI volumes, usage outbox,
   reconciliation, replica synchronization, and orphan Namespace cleanup. Runs on main,
   tags, and nightly.
@@ -69,12 +72,32 @@ same agent as `build-linux`/`chart`.
 ## Scenarios
 
 Core: `install`, `auth`, `app-lifecycle`, `deploy-scale`, `admission`,
-`archive`, `resource-quota`.
+`archive`, `resource-quota`, `upgrade-job`.
 
 Extended: `networking`, `volumes-nfs`, `volumes-oss`, `usage-outbox`,
 `reconcile`, `sync-replicas`, `namespace-cleanup`.
 
-The `install` scenario verifies that only the daily publisher's Python process clears
+The `upgrade-job` scenario upgrades an existing fixed-name non-hook Job to the
+current pre-upgrade hook Job. It builds a disposable target image containing a generated,
+reversible no-op Django migration after the latest real migration; no test migration is
+added to the product source. The scenario requires the migration to be pending before
+`helm upgrade --wait`, applied and Ready afterward, and the successful hook Job to be
+removed. Restoring a deliberately modified limit row also proves `loaddata` completed.
+
+For rollback coverage, the scenario upgrades back to the base image, resets only the no-op
+migration's applied marker, and runs `helm rollback --wait` to the target upgrade revision.
+Its stored pre-rollback hook must apply the pending migration before target Pods become
+Ready. The fixture changes no schema, so both directions are compatible; this does not imply
+that an old image can reverse arbitrary newer schema migrations.
+
+Set `E2E_INITIAL_CHART` to a released chart directory to start from its actual install
+behavior; without it, the scenario creates the legacy non-hook state from the current chart.
+`E2E_UPGRADE_CHART` overrides the upgrade target for regression testing.
+
+The `install` scenario verifies that the regular install-time Job completes and loads the
+initial limit data. It must not become a post-install hook: `helm install --wait` waits for
+regular resources before that hook, while Controller readiness requires its migrations.
+The scenario also verifies that only the daily publisher's Python process clears
 `DRYCC_DATABASE_ROUTERS`; other CronJob containers do not clear it.
 The `reconcile` scenario checks existing-replica preservation before creating an HPA,
 then verifies Deployment, HTTPRoute and HPA recovery, unmanaged autoscaling/v2 behavior
@@ -92,6 +115,9 @@ environment and need no additional variables.
 | `E2E_ONLY` | unset | Run one scenario |
 | `E2E_REUSE` | `0` | Reuse a fixed kind cluster |
 | `E2E_KEEP` | `0` | Keep the cluster and artifacts |
+| `E2E_INITIAL_CHART` | current chart | Initial chart, such as a released non-hook Job chart |
+| `E2E_UPGRADE_CHART` | current chart | Target chart for the `upgrade-job` scenario |
+| `E2E_HELM_TIMEOUT` | `600s` | Helm install/upgrade/rollback wait timeout |
 | `DEV_REGISTRY` | `registry.drycc.cc` | Registry for the built image |
 | `CODENAME` | `trixie` | Base image codename |
 | `VERSION` | `git-<short SHA>` | Image tag |
@@ -119,12 +145,10 @@ environment and need no additional variables.
 - App cascade deletion does not remove cluster-scoped volume PVs. The test
   cleanup removes PVs whose `claimRef` names the scenario App so reruns bind
   cleanly.
-- Changed image tags or install-time values require deleting the upgrade Job and
-  reinstalling; see the design.
 
 ## Failure artifacts
 
 On failure the script prints the `drycc` Pods, events, webhook configuration,
 and the artifact directory. `E2E_KEEP=1` preserves everything for debugging.
 
-The extended profile includes 14 scenarios, including both OSS backends on release tags.
+The extended profile includes 15 scenarios, including both OSS backends on release tags.

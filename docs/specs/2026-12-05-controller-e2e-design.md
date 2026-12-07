@@ -52,7 +52,8 @@ provisioning path.
   scheduler payload fields.
 - The CLI user journey, `git push` builds, builder/imagebuilder, registry, sample language
   stacks, or application access through a real data plane.
-- Production HA, scale, performance, upgrade, or disaster-recovery testing.
+- Production HA, scale, performance, broad release-upgrade matrices, or disaster-recovery
+  testing. The focused fixed-name migration Job upgrade regression remains in scope.
 - Proving storage's CSI driver itself. Storage owns that; this suite only proves
   Controller-produced volume artifacts can be consumed.
 - Installing the full `drycc/workflow` umbrella chart or using `drycc-up` on a multi-node
@@ -166,10 +167,24 @@ chart:
   superset used by its scenarios (cert-manager and Gateway API CRDs, Envoy if used, storage's
   CSI chart, and a combined Passport/Manager stub). Do not run extended scenarios against a
   core install by mutating install-time values at runtime.
-- **Reinstall, not upgrade, when install-time values or the image tag change:** the upgrade
-  Job embeds `imageTag` in an immutable Pod template. With `E2E_REUSE=1`, a changed tag or
-  values requires deleting the Job (or `helm uninstall`) and reinstalling; document this in
-  `_tests/README.md` instead of relying on `helm upgrade`.
+- **Split install and upgrade/rollback migration lifecycle:** install keeps the Job as a
+  regular release resource because `helm install --wait` waits for regular resources before
+  running post-install hooks, while Controller readiness requires these migrations. Upgrade
+  and rollback render the fixed-name Job as a pre-upgrade/pre-rollback hook with
+  `before-hook-creation` and `hook-succeeded`. Helm completes the migration Job before
+  updating regular resources, changed image tags and values do not patch its immutable Pod
+  template, and successful hook Jobs are removed. A post-upgrade/post-rollback hook instead
+  deadlocks under `--wait` when the target image has a pending migration: regular Pods cannot
+  become Ready before the hook that would apply it. Rollback migration Jobs apply migrations
+  known to the target release; they do not reverse migrations absent from that release, so
+  schema compatibility remains a release requirement.
+
+  The `upgrade-job` scenario covers migration from the released fixed-name non-hook Job and
+  generates a target-only, reversible no-op migration in a disposable image. It proves the
+  migration is pending before upgrade and applied with ready Pods afterward, checks
+  `loaddata` and cleanup, then resets the harmless applied marker and covers the same ordering
+  through a real rollback to an upgrade revision. `E2E_INITIAL_CHART` can point to an actual
+  released chart for a focused run.
 
 Production settings remain in use (`DJANGO_SETTINGS_MODULE=api.settings.production`); the
 suite does not use `api.settings.testing`.
@@ -197,7 +212,8 @@ because `ManagerAPI` needs a client-credentials token.
 
 1. `install`
    - Create kind, load images, install CRDs, dependencies, and the Controller chart.
-   - Wait for the upgrade Job, API, Celery, metric, and mutate Deployments.
+   - Let Helm wait for the regular install-time migration Job and Controller Deployments;
+     assert Job completion, its lack of a hook annotation, and the seeded limit data.
    - Assert `/healthz`, `/readiness`, the `MutatingWebhookConfiguration` with a non-empty
      CA bundle, `failurePolicy: Ignore`, `sideEffects: NoneOnDryRun`, the cronjobs
      (including the quarter job and its `sync_app_replicas` container), and the
@@ -229,24 +245,37 @@ because `ManagerAPI` needs a client-credentials token.
    - Set `DRYCC_WORKSPACE_MAX_APPS=2` for the suite and give this scenario its own Workspace.
    - Assert the third App is rejected with `409`, and `GET /v2/apps/{id}/quota/` returns the
      managed quota.
+8. `upgrade-job`
+   - Start with a completed fixed-name non-hook Job from the released chart behavior.
+   - Build a target-only image with a generated reversible no-op migration; do not commit a
+     dummy product migration. Assert its `django_migrations` row is absent before upgrade.
+   - Change the image and an environment value, then require `helm upgrade --wait` to apply
+     the migration and reach Ready without manually deleting the old Job. Post-upgrade hooks
+     fail this scenario by waiting for migration-dependent regular Pods first.
+   - Modify a seeded limit row before upgrading and require the hook's `loaddata` command to
+     restore it. Assert successful hook Job cleanup independently of the migration assertion.
+   - Upgrade back to the base image, delete only the fixture's applied marker, and roll back
+     with `--wait` to the target upgrade revision. Its stored pre-rollback hook must apply the
+     pending migration before target Pods become Ready and then clean up the Job. The no-op
+     fixture is schema-compatible in both directions; arbitrary schema reversal is not claimed.
 
 **Extended profile (main/tag/nightly)**
 
-8. `networking`
+9. `networking`
    - Install Gateway API and cert-manager CRDs (and optionally Envoy Gateway).
    - Add a Domain, enable TLS/certs, and assert Gateway listeners, ListenerSets,
      HTTPRoute rules, Issuer, and Certificate objects.
-9. `volumes-nfs`
+10. `volumes-nfs`
    - Create an NFS volume through the API, assert PV/PVC, mount it to the App, and assert
      the Pod mounts it (using a local NFS fixture).
-10. `volumes-oss`
+11. `volumes-oss`
     - Install storage's chart with the CSI driver (`mountpoint` and `geesefs` matrix at
       release time), create a bucket, and create an OSS volume through the API.
     - Assert PV/PVC/Secret, mount it to the App, and verify read/write and remount behavior.
     - Assert credentials are absent from logs, the PV spec, and the mount Pod command.
     - This replaces the uncommitted `controller-oss-e2e.sh`; the assertions survive, the
       offline renderer does not.
-11. `usage-outbox`
+12. `usage-outbox`
     - Deploy a combined Passport/Manager stub before the API starts: it serves
       `/oauth/token/` (client credentials) and `/usage/`.
     - Set `passportUrl`, `passportKey`, `passportSecret`, `passportScopes`, and
@@ -254,13 +283,13 @@ because `ManagerAPI` needs a client-credentials token.
     - Create an App and assert the outbox row is delivered by Celery with the expected
       payload.
     - Run `upload_pending_usage` twice and assert idempotent delivery.
-12. `reconcile`
+13. `reconcile`
     - Configure autoscale, delete the managed HPA, run `load_db_state_to_k8s`, and assert
       the HPA is repaired.
     - Delete a managed Deployment/Route, run `load_db_state_to_k8s`, and assert it is
       recreated.
     - Archive an App, run the same command, and assert its workloads are not recreated.
-13. `sync-replicas`
+14. `sync-replicas`
     - Change `Deployment.spec.replicas` without the scale subresource, run
       `sync_app_replicas`, and assert `App.structure` mirrors the new value.
     - Suspend the quarter CronJob for the scenario so the command, not the schedule,
@@ -307,8 +336,8 @@ because `ManagerAPI` needs a client-credentials token.
   - Remove the stale `test-integration` pointer to the removed `drycc/workflow-e2e`
     repository.
 - Local development uses the same script with `E2E_REUSE=1` and optionally
-  `E2E_KEEP=1`. A changed image tag or install-time values requires deleting the upgrade Job
-  and reinstalling; see 8.3.
+  `E2E_KEEP=1`. Changed image tags and values use `helm upgrade`; the migration Job's
+  upgrade/rollback hook deletion policies handle recreation and successful cleanup (see 8.3).
 - The suite uses the project `make podman-build` image path and does not install Django on
   the runner.
 

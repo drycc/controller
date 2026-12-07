@@ -42,14 +42,22 @@ if ! command -v docker > /dev/null 2>&1 && command -v podman > /dev/null 2>&1; t
   export KIND_EXPERIMENTAL_PROVIDER=podman
 fi
 
-CORE_SCENARIOS=(install auth app-lifecycle deploy-scale admission archive resource-quota)
+CORE_SCENARIOS=(install auth app-lifecycle deploy-scale admission archive resource-quota upgrade-job)
 EXTENDED_SCENARIOS=(networking volumes-nfs volumes-oss usage-outbox reconcile sync-replicas namespace-cleanup)
 
 scenario_install() {
   kubectl -n drycc rollout status deployment/drycc-controller-api --timeout=300s
   kubectl -n drycc rollout status deployment/drycc-controller-celery --timeout=300s
   kubectl -n drycc rollout status deployment/drycc-controller-mutate --timeout=300s
-  kubectl -n drycc wait --for=condition=complete job/drycc-controller-job-upgrade --timeout=300s
+  kubectl -n drycc wait --for=condition=complete job/drycc-controller-job-upgrade \
+    --timeout=300s
+  if [ -n "$(kubectl -n drycc get job drycc-controller-job-upgrade \
+    -o jsonpath='{.metadata.annotations.helm\.sh/hook}')" ]; then
+    fail "install-time migration Job must not be a post-install hook"
+  fi
+  [ "$(kubectl -n drycc exec deployment/postgres -- \
+    psql -U postgres -d controller -tAc \
+    "SELECT disabled FROM api_limitspec WHERE id = 'std1'")" = "f" ]
   kubectl get mutatingwebhookconfiguration drycc-controller-mutate \
     -o jsonpath='{.webhooks[0].clientConfig.caBundle}' | grep -q .
   [ "$(kubectl get mutatingwebhookconfiguration drycc-controller-mutate \
@@ -92,6 +100,84 @@ scenario_archive() {
 }
 scenario_resource_quota() {
   python3 "$SCRIPT_DIR/e2e_client.py" resource-quota
+}
+scenario_upgrade_job() {
+  local job_name=drycc-controller-job-upgrade
+  local upgrade_chart=${E2E_UPGRADE_CHART:-$REPO_ROOT/charts/controller}
+  if ! kubectl -n drycc get job "$job_name" > /dev/null 2>&1; then
+    local legacy_chart="$E2E_TMP/legacy-chart/controller"
+    mkdir -p "$E2E_TMP/legacy-chart"
+    cp -R "$REPO_ROOT/charts/controller" "$legacy_chart"
+    sed -i '/helm.sh\/hook:/d; /helm.sh\/hook-delete-policy:/d' \
+      "$legacy_chart/templates/controller-job-upgrade.yaml"
+    install_controller "$legacy_chart" \
+      --set environment.DRYCC_E2E_UPGRADE_PHASE=legacy
+  fi
+  kubectl -n drycc wait --for=condition=complete "job/$job_name" --timeout=300s
+  if [ -n "$(kubectl -n drycc get job "$job_name" \
+    -o jsonpath='{.metadata.annotations.helm\.sh/hook}')" ]; then
+    fail "legacy upgrade Job unexpectedly has a Helm hook annotation"
+  fi
+
+  build_upgrade_migration_fixture
+  local migration_query="SELECT EXISTS (SELECT 1 FROM django_migrations WHERE app = 'api' AND name = '$E2E_UPGRADE_MIGRATION')"
+  [ "$(kubectl -n drycc exec deployment/postgres -- \
+    psql -U postgres -d controller -tAc "$migration_query")" = "f" ]
+
+  # Dirtying this seeded row proves the hook's loaddata command completed;
+  # the target-only migration marker independently proves migrate ran.
+  kubectl -n drycc exec deployment/postgres -- \
+    psql -U postgres -d controller -v ON_ERROR_STOP=1 -c \
+    "UPDATE api_limitspec SET disabled = TRUE WHERE id = 'std1'" > /dev/null
+  [ "$(kubectl -n drycc exec deployment/postgres -- \
+    psql -U postgres -d controller -tAc \
+    "SELECT disabled FROM api_limitspec WHERE id = 'std1'")" = "t" ]
+
+  install_controller "$upgrade_chart" \
+    --set imageTag="$E2E_UPGRADE_IMAGE_TAG" \
+    --set environment.DRYCC_E2E_UPGRADE_PHASE=upgraded
+  [ "$(kubectl -n drycc exec deployment/postgres -- \
+    psql -U postgres -d controller -tAc "$migration_query")" = "t" ]
+  [ "$(kubectl -n drycc exec deployment/postgres -- \
+    psql -U postgres -d controller -tAc \
+    "SELECT disabled FROM api_limitspec WHERE id = 'std1'")" = "f" ]
+  [ "$(kubectl -n drycc exec deployment/drycc-controller-api -- \
+    printenv DRYCC_E2E_UPGRADE_PHASE)" = "upgraded" ]
+  kubectl -n drycc exec deployment/drycc-controller-api -- \
+    curl -fsS localhost:8000/readiness
+  if ! wait_for 60 bash -c \
+    '! kubectl -n drycc get job drycc-controller-job-upgrade > /dev/null 2>&1'; then
+    fail "successful upgrade hook Job was not cleaned up"
+  fi
+
+  # Roll back to an upgrade revision so its stored manifest contains the
+  # rollback hook. Reset only the no-op fixture's applied marker: the base
+  # image remains schema-compatible and ignores this unknown migration row.
+  local target_revision
+  target_revision=$(helm history drycc-controller --namespace drycc --output json \
+    | python3 -c 'import json, sys; print(max(item["revision"] for item in json.load(sys.stdin)))')
+  install_controller "$REPO_ROOT/charts/controller" \
+    --set imageTag="$VERSION" \
+    --set environment.DRYCC_E2E_UPGRADE_PHASE=base-again
+  kubectl -n drycc exec deployment/postgres -- \
+    psql -U postgres -d controller -v ON_ERROR_STOP=1 -c \
+    "DELETE FROM django_migrations WHERE app = 'api' AND name = '$E2E_UPGRADE_MIGRATION'" \
+    > /dev/null
+  [ "$(kubectl -n drycc exec deployment/postgres -- \
+    psql -U postgres -d controller -tAc "$migration_query")" = "f" ]
+  helm rollback drycc-controller "$target_revision" --namespace drycc \
+    --wait --timeout "${E2E_HELM_TIMEOUT:-600s}"
+  [ "$(kubectl -n drycc exec deployment/postgres -- \
+    psql -U postgres -d controller -tAc "$migration_query")" = "t" ]
+  [ "$(kubectl -n drycc exec deployment/drycc-controller-api -- \
+    printenv DRYCC_E2E_UPGRADE_PHASE)" = "upgraded" ]
+  kubectl -n drycc exec deployment/drycc-controller-api -- \
+    curl -fsS localhost:8000/readiness
+  if ! wait_for 60 bash -c \
+    '! kubectl -n drycc get job drycc-controller-job-upgrade > /dev/null 2>&1'; then
+    fail "successful rollback hook Job was not cleaned up"
+  fi
+  restart_port_forward
 }
 scenario_networking() {
   python3 "$SCRIPT_DIR/e2e_client.py" networking

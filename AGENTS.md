@@ -610,6 +610,19 @@ Resources are auto-registered and accessible via `scheduler_client.<plural_name>
 - Do not move hourly usage producers or daily reconciliation into the quarter CronJob;
   their schedules collect different time windows.
 
+## Migration Job Chart Lifecycle
+
+- Keep `drycc-controller-job-upgrade` as a regular release resource during install. A
+  post-install hook deadlocks `helm install --wait`: Helm waits for regular resources first,
+  while Controller readiness requires the Job's migrations. During upgrade and rollback,
+  render it as a fixed-name `pre-upgrade,pre-rollback` hook with
+  `before-hook-creation,hook-succeeded` so migrations finish before Pod updates, Pod-template
+  changes recreate the Job, and successful hooks are cleaned up. Post-upgrade/post-rollback
+  hooks have the same install-style readiness deadlock. Rollback does not unapply migrations
+  unknown to the target release, so schema changes must remain backward-compatible with the
+  rollback target. The core `install` and `upgrade-job` scenarios cover both sides, including
+  the released non-hook upgrade path and a pending target-only migration.
+
 ## Test Conventions
 
 ### Base Classes

@@ -19,7 +19,13 @@
 - Reuse the Woodpecker exec pool used by storage's `csi-e2e.sh`; do not provision runners.
 - Unique kind cluster names and image tags per run; `E2E_REUSE=1` and `E2E_KEEP=1` are development aids.
 - Delete the `MutatingWebhookConfiguration` before namespaces during cleanup.
-- Changed image tag or install-time values require deleting the upgrade Job and reinstalling; do not use `helm upgrade`.
+- Keep the install-time migration Job as a regular resource so `helm install --wait` cannot
+  deadlock on migration-dependent readiness. Render it as a pre-upgrade/pre-rollback hook
+  with `before-hook-creation,hook-succeeded`; migrations finish before regular resource
+  updates, and changed image tags and values require no manual Job deletion. Post hooks would
+  deadlock whenever the target image has a pending migration. Rollback requires schema
+  compatibility with the target release because its `migrate` command does not reverse
+  migrations that are absent from that release.
 - Use `POST /v2/apps/{id}/build/` for the deploy path.
 - `make test` stays style + unit; E2E is `make test-e2e` / `make test-e2e-extended`.
 

@@ -130,6 +130,52 @@ build_and_load() {
   preload_images
 }
 
+build_upgrade_migration_fixture() {
+  local fixture_dir="$E2E_TMP/upgrade-migration"
+  local base_image="$DEV_REGISTRY/drycc/controller:$VERSION"
+  E2E_UPGRADE_IMAGE_TAG="$VERSION-pending-migration"
+  local target_image="$DEV_REGISTRY/drycc/controller:$E2E_UPGRADE_IMAGE_TAG"
+  local archive="$E2E_TMP/controller-upgrade-migration-$CLUSTER.tar"
+  mkdir -p "$fixture_dir"
+  E2E_UPGRADE_MIGRATION=$(python3 - "$REPO_ROOT/rootfs/api/migrations" "$fixture_dir" <<'PY'
+from pathlib import Path
+import sys
+
+migrations_dir = Path(sys.argv[1])
+fixture_dir = Path(sys.argv[2])
+latest = max(
+    migrations_dir.glob('[0-9][0-9][0-9][0-9]_*.py'),
+    key=lambda path: int(path.name.split('_', 1)[0]),
+)
+migration_name = (
+    f"{int(latest.name.split('_', 1)[0]) + 1:04d}_e2e_upgrade_readiness"
+)
+(fixture_dir / f'{migration_name}.py').write_text(
+    f"""from django.db import migrations
+
+
+class Migration(migrations.Migration):
+    dependencies = [('api', '{latest.stem}')]
+    operations = [
+        migrations.RunPython(migrations.RunPython.noop, migrations.RunPython.noop),
+    ]
+"""
+)
+print(migration_name)
+PY
+)
+  export E2E_UPGRADE_IMAGE_TAG E2E_UPGRADE_MIGRATION
+  cat > "$fixture_dir/Dockerfile" << EOF
+FROM $base_image
+COPY --chown=1001:1001 $E2E_UPGRADE_MIGRATION.py /workspace/api/migrations/$E2E_UPGRADE_MIGRATION.py
+EOF
+  log "build target-only pending-migration image $target_image"
+  podman build -t "$target_image" "$fixture_dir" > /dev/null
+  podman save --format docker-archive -o "$archive" "$target_image" > /dev/null
+  kind_load_retry "$archive"
+  rm -f "$archive"
+}
+
 install_gateway_crds() {
   local version=${GATEWAY_API_VERSION:-v1.7.0}
   log "install Gateway API CRDs $version"
@@ -175,14 +221,12 @@ install_nfs_fixture() {
 }
 
 install_controller() {
-  log "install Controller chart $VERSION"
-  helm dependency build "$REPO_ROOT/charts/controller" > /dev/null
-  # The upgrade Job's Pod template embeds imageTag and is immutable; delete it
-  # before a rerun with a new tag or values so Helm can recreate it.
-  if helm status drycc-controller --namespace drycc > /dev/null 2>&1; then
-    kubectl -n drycc delete job drycc-controller-job-upgrade \
-      --ignore-not-found --wait=true > /dev/null
+  local chart_dir=${1:-$REPO_ROOT/charts/controller}
+  if [ "$#" -gt 0 ]; then
+    shift
   fi
+  log "install Controller chart $chart_dir ($VERSION)"
+  helm dependency build "$chart_dir" > /dev/null
   local usage_args=()
   if [ "${ENABLE_USAGE_STUB:-0}" = "1" ]; then
     usage_args=(
@@ -193,7 +237,7 @@ install_controller() {
     )
   fi
   local helm_args=(
-    upgrade --install drycc-controller "$REPO_ROOT/charts/controller"
+    upgrade --install drycc-controller "$chart_dir"
     --namespace drycc --create-namespace
     -f "$SCRIPT_DIR/values.yaml"
     --set imageRegistry="$DEV_REGISTRY" --set imageOrg=drycc
@@ -210,7 +254,8 @@ install_controller() {
     --set environment.DRYCC_CONTROLLER_THROTTLE_RATES_ANON=10000/min
     --set environment.DRYCC_WORKSPACE_MAX_APPS=2
     "${usage_args[@]}"
-    --wait --timeout 600s
+    "$@"
+    --wait --timeout "${E2E_HELM_TIMEOUT:-600s}"
   )
   helm "${helm_args[@]}"
   if ! kubectl get mutatingwebhookconfiguration drycc-controller-mutate \
@@ -302,7 +347,7 @@ prepare_environment() {
   if [ "${ENABLE_USAGE_STUB:-0}" = "1" ]; then
     install_usage_stub
   fi
-  install_controller
+  install_controller "${E2E_INITIAL_CHART:-$REPO_ROOT/charts/controller}"
 }
 
 install_storage() {
@@ -370,6 +415,16 @@ start_port_forward() {
   if ! wait_for 60 curl -fsS "$DRYCC_API_URL/healthz" > /dev/null; then
     fail "Controller API did not become reachable at $DRYCC_API_URL"
   fi
+}
+
+restart_port_forward() {
+  # A Service port-forward does not reliably survive replacement of its backend
+  # Pod during upgrade or rollback. Reconnect before the next API scenario.
+  if [ -n "${PORT_FORWARD_PID:-}" ]; then
+    kill "$PORT_FORWARD_PID" 2> /dev/null || true
+    wait "$PORT_FORWARD_PID" 2> /dev/null || true
+  fi
+  start_port_forward
 }
 
 seed_user() {
@@ -451,6 +506,7 @@ dump_diagnostics() (
 )
 
 cleanup() {
+  trap - ERR
   set +e
   if [ -n "${PORT_FORWARD_PID:-}" ]; then
     kill "$PORT_FORWARD_PID" 2> /dev/null

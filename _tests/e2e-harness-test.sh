@@ -51,6 +51,35 @@ source "$E2E_LIB"
 dump_diagnostics
 EOF
 
+cat > "$workdir/cleanup.sh" <<'EOF'
+set -Eeuo pipefail
+source "$E2E_LIB"
+true &
+PORT_FORWARD_PID=$!
+wait "$PORT_FORWARD_PID"
+trap 'status=$?; dump_diagnostics; exit "$status"' ERR
+trap cleanup EXIT
+printf 'MAIN PASS\n'
+EOF
+
+cat > "$workdir/restart-port-forward.sh" <<'EOF'
+set -Eeuo pipefail
+source "$E2E_LIB"
+sleep 30 &
+old_pid=$!
+PORT_FORWARD_PID=$old_pid
+start_port_forward() {
+  PORT_FORWARD_PID=999
+  printf 'restarted\n' > "$E2E_TMP/restarted"
+}
+restart_port_forward
+if kill -0 "$old_pid" 2> /dev/null; then
+  printf 'old port-forward is still running\n' >&2
+  exit 1
+fi
+grep -Fqx restarted "$E2E_TMP/restarted"
+EOF
+
 run_case() {
   local name=$1 expected=$2 status
   if E2E_TMP="$workdir/$name" bash "$workdir/$name.sh" \
@@ -71,6 +100,8 @@ failures=0
 run_case caller-state 91 || failures=$((failures + 1))
 run_case original-status 23 || failures=$((failures + 1))
 run_case best-effort 0 || failures=$((failures + 1))
+run_case cleanup 0 || failures=$((failures + 1))
+run_case restart-port-forward 0 || failures=$((failures + 1))
 
 for name in caller-state original-status; do
   if grep -Fq 'FALSE PASS' "$workdir/$name.out"; then
