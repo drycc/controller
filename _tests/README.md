@@ -118,8 +118,8 @@ environment and need no additional variables.
 | `E2E_INITIAL_CHART` | current chart | Initial chart, such as a released non-hook Job chart |
 | `E2E_UPGRADE_CHART` | current chart | Target chart for the `upgrade-job` scenario |
 | `E2E_HELM_TIMEOUT` | `600s` | Helm install/upgrade/rollback wait timeout |
-| `DEV_REGISTRY` | `registry.drycc.cc` | Registry for the built image |
-| `CODENAME` | `trixie` | Base image codename |
+| `DEV_REGISTRY` | set by Woodpecker secret (no default) | Registry for the built image |
+| `CODENAME` | set by Woodpecker secret (no default) | Base image codename |
 | `VERSION` | `git-<short SHA>` | Image tag |
 | `BACKEND` | `mountpoint` | OSS CSI backend (`mountpoint` or `geesefs`) |
 | `E2E_STORAGE_ACCESS_KEY` | `e2e-access-key` | Storage fixture credentials |

@@ -20,8 +20,8 @@ PROFILE=${PROFILE:-core}
 E2E_REUSE=${E2E_REUSE:-0}
 E2E_KEEP=${E2E_KEEP:-0}
 E2E_ONLY=${E2E_ONLY:-}
-DEV_REGISTRY=${DEV_REGISTRY:-registry.drycc.cc}
-CODENAME=${CODENAME:-trixie}
+: "${DEV_REGISTRY:?DEV_REGISTRY must be set by Woodpecker; no default is allowed}"
+: "${CODENAME:?CODENAME must be set by Woodpecker; no default is allowed}"
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 VERSION=${VERSION:-git-$(git -C "$REPO_ROOT" rev-parse --short HEAD 2> /dev/null || echo local)}
 BACKEND=${BACKEND:-mountpoint}

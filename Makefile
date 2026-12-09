@@ -28,11 +28,11 @@ check-podman:
 build: podman-build
 
 podman-build: check-podman
-	podman build --build-arg CODENAME=${CODENAME} -t ${IMAGE} rootfs
+	podman build --build-arg CODENAME=${CODENAME} --build-arg DEV_REGISTRY=${DEV_REGISTRY} -t ${IMAGE} rootfs
 	podman tag ${IMAGE} ${MUTABLE_IMAGE}
 
 podman-build-test: check-podman
-	podman build --build-arg CODENAME=${CODENAME} -t ${IMAGE}.test -f rootfs/Dockerfile.test rootfs
+	podman build --build-arg CODENAME=${CODENAME} --build-arg DEV_REGISTRY=${DEV_REGISTRY} -t ${IMAGE}.test -f rootfs/Dockerfile.test rootfs
 
 deploy: check-kubectl podman-build podman-push
 	kubectl --namespace=drycc patch deployment drycc-$(COMPONENT) --type='json' -p='[{"op": "replace", "path": "/spec/template/spec/containers/0/image", "value":"$(IMAGE)"}]'

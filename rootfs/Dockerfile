@@ -1,5 +1,6 @@
 ARG CODENAME
-FROM registry.drycc.cc/drycc/base:${CODENAME}
+ARG DEV_REGISTRY
+FROM ${DEV_REGISTRY}/drycc/base:${CODENAME}
 
 ARG DRYCC_UID=1001 \
   DRYCC_GID=1001 \

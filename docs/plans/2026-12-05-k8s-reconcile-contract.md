@@ -222,8 +222,9 @@ kind E2E.
   AdvisoryLock, and keep E2E scenario counts consistent with main's added namespace-cleanup
   scenario (14 extended scenarios).
 - [ ] **Step 5: Run complete verification on the final commit**
-  Run the complete unit suite, `DEV_REGISTRY=registry.drycc.cc CODENAME=trixie make test-style`,
-  and `make test-e2e-extended`; require all 14 extended scenarios, including namespace-cleanup
+  Run the complete unit suite, `make test-style` with the CI-injected
+  `CODENAME`/`DEV_REGISTRY` secrets, and `make test-e2e-extended`; require all
+  14 extended scenarios, including namespace-cleanup
   and reconcile, to pass. Report any unavailable gate explicitly.
 - [ ] **Step 6: Commit the ordering fix and combined documentation**
   Commit as `fix: preserve deploy post-processing order`.
