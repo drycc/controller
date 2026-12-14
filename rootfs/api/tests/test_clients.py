@@ -2,11 +2,13 @@ from unittest import mock
 
 import requests
 import requests_mock
+from django.conf import settings
 from django.test import SimpleTestCase, override_settings
 from requests_toolbelt import user_agent
 
 from api import __version__ as drycc_version
 from api.clients import ManagerAPI, PassportAPI
+from api.exceptions import ServiceUnavailable
 
 
 @override_settings(
@@ -130,6 +132,142 @@ class ManagerAPITest(SimpleTestCase):
         self.assertEqual(client.get_workspace_status('myworkspace'), (True, None))
         passport_headers.assert_not_called()
         cache_get.assert_not_called()
+
+
+STATUS_URL = 'https://manager.example.test/v1/clusters/c1/workspaces/ws1/status/'
+
+
+class ManagerAPIStatusPolicyTest(SimpleTestCase):
+    """get_status fails open only for transient errors and caches valid 200 responses."""
+
+    @override_settings(WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
+    @mock.patch(
+        'api.clients.PassportAPI.headers',
+        new_callable=mock.PropertyMock,
+        return_value={},
+    )
+    @mock.patch('api.clients.cache.get', return_value=None)
+    @mock.patch('api.clients.cache.set')
+    def test_transient_failures_fail_open_without_caching(
+            self, cache_set, cache_get, passport_headers):
+        client = ManagerAPI()
+        cases = [
+            ('timeout', dict(exc=requests.exceptions.Timeout)),
+            ('connection error', dict(exc=requests.exceptions.ConnectionError)),
+            ('http 500', dict(status_code=500, json={'is_active': False})),
+            ('http 503 html', dict(status_code=503, text='<html>oops</html>')),
+        ]
+        for name, kwargs in cases:
+            with self.subTest(case=name):
+                with requests_mock.Mocker() as mock_requests:
+                    mock_requests.get(STATUS_URL, **kwargs)
+                    result = client.get_workspace_status('ws1')
+                self.assertEqual(result, (True, None))
+        cache_set.assert_not_called()
+
+    @override_settings(WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
+    @mock.patch(
+        'api.clients.PassportAPI.headers',
+        new_callable=mock.PropertyMock,
+        return_value={},
+    )
+    @mock.patch('api.clients.cache.get', return_value=None)
+    @mock.patch('api.clients.cache.set')
+    def test_definitive_failures_raise_service_unavailable(
+            self, cache_set, cache_get, passport_headers):
+        client = ManagerAPI()
+        cases = [
+            ('http 401', dict(status_code=401, json={})),
+            ('http 404', dict(status_code=404, json={'detail': 'not found'})),
+            ('http 201', dict(status_code=201, json={'is_active': True})),
+            ('invalid json', dict(status_code=200, text='not-json{')),
+            ('json list', dict(status_code=200, json=[1, 2])),
+            ('missing is_active', dict(status_code=200, json={})),
+            ('non-bool is_active', dict(status_code=200, json={'is_active': 'false'})),
+            ('non-str message', dict(
+                status_code=200, json={'is_active': True, 'message': 42})),
+        ]
+        for name, kwargs in cases:
+            with self.subTest(case=name):
+                with requests_mock.Mocker() as mock_requests:
+                    mock_requests.get(STATUS_URL, **kwargs)
+                    with self.assertRaises(ServiceUnavailable):
+                        client.get_workspace_status('ws1')
+        cache_set.assert_not_called()
+
+    @override_settings(WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
+    @mock.patch(
+        'api.clients.PassportAPI.headers',
+        new_callable=mock.PropertyMock,
+        return_value={},
+    )
+    @mock.patch('api.clients.cache.get', return_value=None)
+    @mock.patch('api.clients.cache.set')
+    def test_valid_response_is_cached(self, cache_set, cache_get, passport_headers):
+        client = ManagerAPI()
+        with requests_mock.Mocker() as mock_requests:
+            mock_requests.get(
+                STATUS_URL, json={'is_active': False, 'message': 'Workspace inactive'})
+            result = client.get_workspace_status('ws1')
+
+        self.assertEqual(result, (False, 'Workspace inactive'))
+        cache_set.assert_called_once_with(
+            'workspace:status:ws1',
+            {'is_active': False, 'message': 'Workspace inactive'},
+            timeout=settings.DRYCC_CACHE_USER_TIME)
+
+    @override_settings(WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
+    @mock.patch(
+        'api.clients.PassportAPI.headers',
+        new_callable=mock.PropertyMock,
+        return_value={},
+    )
+    @mock.patch(
+        'api.clients.cache.get',
+        return_value={'is_active': False, 'message': 'Workspace inactive'},
+    )
+    @mock.patch('api.clients.cache.set')
+    def test_cache_hit_skips_http(self, cache_set, cache_get, passport_headers):
+        client = ManagerAPI()
+        with requests_mock.Mocker() as mock_requests:
+            result = client.get_workspace_status('ws1')
+
+        self.assertEqual(result, (False, 'Workspace inactive'))
+        self.assertEqual(len(mock_requests.request_history), 0)
+        cache_set.assert_not_called()
+
+    @override_settings(WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')
+    @mock.patch(
+        'api.clients.PassportAPI.headers',
+        new_callable=mock.PropertyMock,
+    )
+    @mock.patch('api.clients.cache.get', return_value=None)
+    @mock.patch('api.clients.cache.set')
+    def test_status_check_uses_refreshed_passport_token_after_expiry(
+            self, cache_set, cache_get, passport_headers):
+        """Long-lived clients must not pin a Passport token captured at init."""
+        passport_headers.side_effect = [
+            {'Authorization': 'Bearer stale-token'},   # ManagerAPI() warmup
+            {'Authorization': 'Bearer stale-token'},   # first call, token expired
+            {'Authorization': 'Bearer fresh-token'},   # next call after refresh
+        ]
+        client = ManagerAPI()
+        with requests_mock.Mocker() as mock_requests:
+            mock_requests.get(
+                STATUS_URL,
+                [
+                    {'status_code': 401, 'json': {}},
+                    {'status_code': 200, 'json': {'is_active': True}},
+                ],
+            )
+            with self.assertRaises(ServiceUnavailable):
+                client.get_workspace_status('ws1')
+            result = client.get_workspace_status('ws1')
+
+        self.assertEqual(result, (True, None))
+        self.assertEqual(
+            [r.headers['Authorization'] for r in mock_requests.request_history],
+            ['Bearer stale-token', 'Bearer fresh-token'])
 
 
 @override_settings(WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1')

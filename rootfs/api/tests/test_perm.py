@@ -16,13 +16,15 @@ from api.models.domain import Domain
 from api.models.gateway import Gateway, Route
 from api.models.release import Release
 from api.models.service import Service
+from api.models.volume import Volume
 from api.models.workspace import WorkspaceMember
-from api.views.addon import AddonConnectionViewSet
+from api.views.addon import AddonConnectionViewSet, AddonInstanceViewSet
 from api.views.app import AppFilterViewSet, BuildViewSet, ConfigViewSet, ReleaseViewSet
 from api.views.gateway import GatewayViewSet, RouteViewSet
 from api.views.settings import (
     AppSettingsViewSet, CertificateViewSet, DomainViewSet, ServiceViewSet,
 )
+from api.views.volume import AppVolumesViewSet
 
 
 User = get_user_model()
@@ -211,7 +213,11 @@ class TestWorkspacePerm(DryccTestCase):
 
 
 class TestAppScopedObjectPermissions(DryccTestCase):
-    """Every custom get_object() must authorize the resolved child object."""
+    """Every custom get_object() must authorize the resolved child object.
+
+    New app-scoped viewsets with a custom get_object() must register a case
+    in object_cases so this suite enforces their permission contract.
+    """
 
     fixtures = ['tests.json']
 
@@ -243,6 +249,8 @@ class TestAppScopedObjectPermissions(DryccTestCase):
         AddonInstance.objects.bulk_create([
             AddonInstance(app=self.app, name='test-addon', kind='Valkey', plan='micro'),
         ])
+        Volume.objects.create(
+            app=self.app, name='test-volume', size='1G')
         now = timezone.now()
         Certificate.objects.bulk_create([
             Certificate(
@@ -260,7 +268,9 @@ class TestAppScopedObjectPermissions(DryccTestCase):
             ('certificate', CertificateViewSet, {'name': 'test-cert'}),
             ('gateway', GatewayViewSet, {'name': 'test-gateway'}),
             ('route', RouteViewSet, {'name': 'test-route'}),
+            ('addon instance', AddonInstanceViewSet, {'name': 'test-addon'}),
             ('addon connection', AddonConnectionViewSet, {'name': 'test-addon'}),
+            ('volume', AppVolumesViewSet, {'name': 'test-volume'}),
         ]
 
     def _get_viewset(self, viewset_class, user, method='GET', **kwargs):

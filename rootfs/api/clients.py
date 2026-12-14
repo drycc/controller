@@ -6,8 +6,9 @@ workspace status checks. Authentication, permissions, signals, tasks, and the
 Usage outbox call these clients instead of constructing service requests.
 
 Client secrets and bearer tokens must never be logged or exposed in API
-responses, model or task payloads, or application error messages. Callers must
-preserve ManagerAPI's existing timeout, cache, and fail-open status semantics.
+responses, model or task payloads, or application error messages. Status checks
+fail open only for transient errors (timeout, connection failure, HTTP 5xx)
+without caching; other non-200 or malformed responses raise ServiceUnavailable.
 """
 
 import logging
@@ -99,6 +100,9 @@ class ManagerAPI(object):
 
     def __init__(self, timeout=10):
         self.timeout = timeout
+        # Eagerly warm the Passport token cache at construction; individual
+        # requests resolve headers per call so long-lived instances (held on
+        # DryccAuthentication and HasAppAccess) never pin an expired token.
         self.headers = PassportAPI(timeout=timeout).headers if self.enabled else None
         self.base_url = settings.WORKFLOW_MANAGER_URL.rstrip("/") if self.enabled else None
 
@@ -116,7 +120,7 @@ class ManagerAPI(object):
         resp = requests.post(
             url=url,
             json=usage,
-            headers=self.headers,
+            headers=PassportAPI(timeout=self.timeout).headers,
             timeout=self.timeout,
             allow_redirects=False,
         )
@@ -127,26 +131,51 @@ class ManagerAPI(object):
         return resp.json()
 
     def get_status(self, resource_type: str, resource_id: str):
-        """Check resource status, failing open only for request timeouts.
+        """Check resource status, failing open only for transient errors.
 
-        Responses, including the synthetic allow result for timeouts, are cached for
-        settings.DRYCC_CACHE_USER_TIME seconds (1800 by default). Missing is_active
-        defaults to allowing access.
+        Timeout, connection failure, and HTTP 5xx responses fail open without
+        caching the result. Authentication failures, other non-200 responses,
+        and malformed payloads raise ServiceUnavailable instead of allowing.
+        Only a well-formed HTTP 200 response with a boolean is_active is
+        cached for settings.DRYCC_CACHE_USER_TIME seconds (1800 by default).
         """
+        # Imported lazily: api.exceptions pulls in DRF views whose settings
+        # import api.authentication, which imports this module.
+        from api.exceptions import ServiceUnavailable
         if not self.enabled:
             logger.info("WORKFLOW_MANAGER_URL is not set, skipping get_status")
             return True, None
         key = f"{resource_type}:status:{resource_id}"
         status = cache.get(key)
-        if not status:
+        if status is None:
             url = f"{self.base_url}/{resource_type}s/{resource_id}/status/"
             try:
-                status = requests.get(url=url, headers=self.headers, timeout=self.timeout).json()
-            except requests.exceptions.Timeout as ex:
-                msg = f"request {resource_type} {resource_id} timeout, skipping verification."
-                status = {"is_active": True, "message": msg}
-                logger.error(msg)
-                logger.exception(ex)
+                response = requests.get(
+                    url=url,
+                    headers=PassportAPI(timeout=self.timeout).headers,
+                    timeout=self.timeout)
+            except (requests.exceptions.Timeout,
+                    requests.exceptions.ConnectionError) as ex:
+                logger.warning("status check %s/%s failed: %s",
+                               resource_type, resource_id, type(ex).__name__)
+                return True, None
+            if response.status_code >= 500:
+                logger.warning("status check %s/%s got HTTP %s",
+                               resource_type, resource_id, response.status_code)
+                return True, None
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = None
+            if (response.status_code != 200 or not isinstance(payload, dict)
+                    or not isinstance(payload.get('is_active'), bool)):
+                raise ServiceUnavailable(
+                    f"invalid {resource_type} status response")
+            message = payload.get('message')
+            if message is not None and not isinstance(message, str):
+                raise ServiceUnavailable(
+                    f"invalid {resource_type} status response")
+            status = {'is_active': payload['is_active'], 'message': message}
             cache.set(key, status, timeout=settings.DRYCC_CACHE_USER_TIME)
         return status.get("is_active", True), status.get("message", None)
 

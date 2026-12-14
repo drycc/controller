@@ -792,6 +792,69 @@ class AppTest(DryccTestCase):
         )
         self.assertEqual(response.status_code, 404, response.data)
 
+    def test_app_create_denied_for_inactive_workspace(self, mock_requests):
+        with (
+            self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'),
+            mock.patch('api.clients.PassportAPI.headers',
+                       new_callable=mock.PropertyMock, return_value={}),
+            mock.patch('api.clients.ManagerAPI.get_user_status',
+                       return_value=(True, None)),
+            mock.patch('api.clients.ManagerAPI.get_workspace_status',
+                       return_value=(False, 'workspace inactive')),
+        ):
+            response = self.client.post('/v2/apps', {
+                'id': 'appinactive', 'workspace': self.workspace_id})
+
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertEqual(
+            str(response.data['error']['message']), 'workspace inactive')
+        self.assertFalse(App.objects.filter(id='appinactive').exists())
+
+    def test_transfer_api_denied_for_inactive_target_workspace(self, mock_requests):
+        app_id = self.create_app(name='appxferinactive')
+        target = Workspace.objects.create(
+            id='wsxferinactive', email='inactive@example.com')
+        WorkspaceMember.objects.create(
+            user=self.user, workspace=target, role='admin')
+
+        def workspace_status(workspace_id):
+            if workspace_id == target.id:
+                return False, 'workspace inactive'
+            return True, None
+
+        with (
+            self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'),
+            mock.patch('api.clients.PassportAPI.headers',
+                       new_callable=mock.PropertyMock, return_value={}),
+            mock.patch('api.clients.ManagerAPI.get_user_status',
+                       return_value=(True, None)),
+            mock.patch('api.clients.ManagerAPI.get_workspace_status',
+                       side_effect=workspace_status),
+        ):
+            response = self.client.patch(
+                f'/v2/apps/{app_id}', {'workspace': target.id})
+
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertEqual(
+            str(response.data['error']['message']), 'workspace inactive')
+        self.assertEqual(App.objects.get(id=app_id).workspace.id, self.workspace_id)
+
+    def test_app_create_allowed_when_workspace_status_fails_open(self, mock_requests):
+        with (
+            self.settings(WORKFLOW_MANAGER_URL='https://manager.example.test'),
+            mock.patch('api.clients.PassportAPI.headers',
+                       new_callable=mock.PropertyMock, return_value={}),
+            mock.patch('api.clients.ManagerAPI.get_user_status',
+                       return_value=(True, None)),
+            mock.patch('api.clients.ManagerAPI.get_workspace_status',
+                       return_value=(True, None)),
+        ):
+            response = self.client.post('/v2/apps', {
+                'id': 'appfailopen', 'workspace': self.workspace_id})
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertTrue(App.objects.filter(id='appfailopen').exists())
+
     def test_app_exists_in_kubernetes(self, mock_requests):
         """
         Create an app that has the same namespace as an existing kubernetes namespace

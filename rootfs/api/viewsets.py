@@ -62,6 +62,3 @@ class BaseAppViewSet(viewsets.ModelViewSet):
         raise ImproperlyConfigured(
             f"{self.__class__.__name__} requires a model with a 'workspace' or 'app' field."
         )
-
-    def check_object_permissions(self, request, obj):
-        super().check_object_permissions(request, obj)

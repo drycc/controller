@@ -19,7 +19,7 @@ from api.models.gateway import Gateway, Route
 from api.models.release import Release
 from api.models.service import Service
 from api.models.volume import Volume
-from api.models.workspace import WorkspaceMember
+from api.models.workspace import Workspace, WorkspaceMember
 from api.permissions import HasAppAccess
 from api.tests import adapter, DryccTestCase, TEST_ROOT
 from api.views.app import AppViewSet
@@ -156,6 +156,29 @@ class AppArchiveTest(DryccTestCase):
 
         self.assertEqual(str(error.exception.detail), 'workspace inactive')
         get_workspace_status.assert_called_once_with(self.workspace_id)
+
+    def test_workspace_object_checks_manager_workspace_status(self, mock_requests):
+        workspace = Workspace.objects.get(id=self.workspace_id)
+        viewset = AppViewSet()
+        viewset.action = 'create'
+        request = mock.Mock(method='POST', user=self.user)
+
+        with mock.patch(
+            'api.clients.ManagerAPI.get_workspace_status',
+            return_value=(False, 'workspace inactive'),
+        ) as get_workspace_status:
+            with self.assertRaises(PermissionDenied) as error:
+                HasAppAccess().has_object_permission(request, viewset, workspace)
+
+        self.assertEqual(str(error.exception.detail), 'workspace inactive')
+        get_workspace_status.assert_called_once_with(self.workspace_id)
+
+        with mock.patch(
+            'api.clients.ManagerAPI.get_workspace_status',
+            return_value=(True, None),
+        ):
+            self.assertTrue(
+                HasAppAccess().has_object_permission(request, viewset, workspace))
 
     def test_non_app_object_is_configuration_error(self, mock_requests):
         viewset = AppViewSet()

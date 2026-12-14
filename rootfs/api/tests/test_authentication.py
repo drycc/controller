@@ -1,12 +1,15 @@
 import json
 from unittest import mock
 
+import requests_mock
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from rest_framework.test import APIRequestFactory
 from rest_framework.exceptions import AuthenticationFailed
 
 from api.authentication import DryccAuthentication
+from api.clients import ManagerAPI
+from api.exceptions import ServiceUnavailable
 from api.models.base import Token
 from api.tests import DryccTransactionTestCase
 
@@ -123,6 +126,35 @@ class AuthenticationTest(DryccTransactionTestCase):
         request = self.factory.get('/', HTTP_AUTHORIZATION=f'token {self.token_key}')
         with self.assertRaisesMessage(AuthenticationFailed, "Workspace inactive"):
             self.auth.authenticate(request)
+
+    def test_authenticate_surfaces_manager_hard_failure_as_service_unavailable(self):
+        """Manager 4xx or malformed status responses fail closed during authentication."""
+        user_status_url = (
+            'https://manager.example.test/v1/clusters/c1/'
+            f'users/{self.user.id}/status/')
+        cases = [
+            ('manager 401', dict(status_code=401, json={})),
+            ('malformed 200', dict(status_code=200, text='not-json{')),
+        ]
+        for name, kwargs in cases:
+            with self.subTest(case=name):
+                request = self.factory.get(
+                    '/', HTTP_AUTHORIZATION=f'token {self.token_key}')
+                with (
+                    self.settings(
+                        WORKFLOW_MANAGER_URL='https://manager.example.test/v1/clusters/c1'),
+                    mock.patch(
+                        'api.clients.PassportAPI.headers',
+                        new_callable=mock.PropertyMock, return_value={}),
+                    mock.patch('api.clients.cache.get', return_value=None),
+                    mock.patch('api.clients.cache.set'),
+                    mock.patch.object(
+                        DryccAuthentication, 'manager_api', ManagerAPI()),
+                    requests_mock.Mocker() as mock_requests,
+                ):
+                    mock_requests.get(user_status_url, **kwargs)
+                    with self.assertRaises(ServiceUnavailable):
+                        self.auth.authenticate(request)
 
     def test_expired_token_uses_refreshed_access_token_for_userinfo(self):
         self.set_token_oauth(expires_in=-1)

@@ -37,12 +37,17 @@ class HasAppAccess(permissions.BasePermission):
             return False
         if app:
             return self._has_app_access(app, getattr(view, 'action', 'connect'))
+        if isinstance(obj, Workspace):
+            return self._check_workspace_status(obj.id)
         return True
 
     def _has_app_access(self, app, action):
         if action != 'unarchive' and app.archived:
             raise Conflict('app is archived')
-        ok, message = self.manager_api.get_workspace_status(app.workspace.id)
+        return self._check_workspace_status(app.workspace.id)
+
+    def _check_workspace_status(self, workspace_id):
+        ok, message = self.manager_api.get_workspace_status(workspace_id)
         if not ok:
             raise PermissionDenied(message)
         return True

@@ -159,6 +159,7 @@ class AppViewSet(BaseAppViewSet):
         )
         if not workspace.has_member(request.user, role='admin'):
             raise PermissionDenied("you must be an admin of the target workspace")
+        self.check_object_permissions(self.request, workspace)
         app.transfer_to(workspace)
         return Response(status=status.HTTP_204_NO_CONTENT)
 

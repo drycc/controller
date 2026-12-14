@@ -232,10 +232,26 @@ class MyModel(UuidAuditedModel):
   `self.check_object_permissions(self.request, obj)`. DRF's default implementation does this
   automatically, but an override can bypass it; never return the object directly without the
   check. `AppVolumesViewSet` and `AddonInstanceViewSet` are the reference implementations.
+  Register each such viewset in `TestAppScopedObjectPermissions.object_cases`
+  (`api/tests/test_perm.py`) so the permission contract stays enforced.
 - `HasAppAccess` validates object types before access checks. App/app-related objects also get
-  archived and Manager checks; Workspace/workspace-related objects (including App creation)
-  only require workspace authorization. Raise `ImproperlyConfigured` for unrelated types rather
-  than returning True. `BaseAppViewSet` delegates this validation without duplicating it.
+  archived and Manager checks; Workspace objects additionally get the Manager Workspace status
+  check, so App creation (`AppViewSet.perform_create`) and transfer targets
+  (`AppViewSet.update`) deny commercially suspended Workspaces with 403. Workspace creation
+  and other workspace-level resources stay local-only: remote commercial checks follow
+  resource consumption (App provisioning), not entity registration — a freshly created
+  Workspace is unknown to Dashboard by contract. Raise `ImproperlyConfigured` for unrelated
+  types rather than returning True. `BaseAppViewSet` delegates this validation without
+  duplicating it.
+- `ManagerAPI.get_status()` fails open only for transient errors (timeout, connection
+  failure, HTTP 5xx) and never caches them; other non-200 responses and malformed payloads
+  raise `ServiceUnavailable`; only a well-formed HTTP 200 with a boolean `is_active` is
+  cached. Requests resolve Passport headers per call so long-lived clients never pin an
+  expired token. Fail-open plus the status cache TTL means the Workspace commercial gate
+  is not a hard boundary — that is accepted risk shared with the existing App access
+  checks. Cross-repo acceptance before enabling Manager in production: verify the live
+  Dashboard v2 workspace status endpoint returns `is_active=false` for unknown or unbound
+  workspaces, per `docs/specs/2026-11-18-controller-commercial-status-design.md` section 5.
 - **Channels / Consumers:** use `AppPermChecker.has_perm()` as the single App permission entry.
   Resolve archived state only when an uncached App is loaded; do not add another database query
   on permission-cache hits or duplicate archived checks in individual Consumers.
@@ -805,9 +821,9 @@ logger = logging.getLogger(__name__)
 - `state_to_k8s()` and `load_db_state_to_k8s` must skip archived Apps so reconciliation cannot
   recreate archived workloads. Related-model filtering uses capability checks rather than
   model-specific branches.
-- `BaseAppViewSet.check_object_permissions()` rejects every request for an archived App except
-  `unarchive`, including reads whose data may be stale. BuildHook requires its own check because
-  it resolves the App from the request body instead of the URL.
+- `HasAppAccess` (reached through `check_object_permissions()`) rejects every request for an
+  archived App except `unarchive`, including reads whose data may be stale. BuildHook requires
+  its own check because it resolves the App from the request body instead of the URL.
 - Do not add archive guards to Celery tasks covered by View/BuildHook producers or Admissions.
   Admissions must keep reflecting actual K8s state, and queued pre-archive work is outside this
   feature's scope. REST, Hooks, and Consumers share `HasAppAccess` for user authorization,
