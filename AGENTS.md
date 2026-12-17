@@ -1,8 +1,11 @@
 # Drycc Controller — Agent Instructions
 
-> **When you change code patterns, conventions, or architecture, update this file
-> in the same commit.** AGENTS.md is the single source of truth for project
-> conventions — if it's stale, the next agent will follow wrong patterns.
+> Component of the Drycc Workflow platform. `../workflow/AGENTS.md` defines
+> the platform-wide rules — Language, commit format, design and test
+> discipline, the Controller API contract, CI-injected build variables
+> (DEV_REGISTRY/CODENAME), and the integration architecture — and they
+> apply in full here. This file adds only the rules specific to this
+> repository; update it in the same commit that changes them.
 
 ## Project Structure
 
@@ -59,20 +62,8 @@ controller/
 
 ## Design and Simplicity
 
-- **Inspect the closest existing implementation before designing.** New models, fields,
-  serializers, views, URLs, scheduler operations, and tests must follow patterns already used
-  in this repository. In a design proposal, name the existing files or methods used as the
-  reference instead of relying only on framework conventions or generic best practices.
-- **External projects are semantic references, not local style guides.** Reuse useful behavior
-  from projects such as GoKubeDownscaler, but adapt it to this repository's model, view,
-  scheduler, exception, and test conventions.
-- **YAGNI is a hard constraint.** Do not add schema versions, timestamps, extra lifecycle
-  states, compatibility envelopes, helper methods, metadata fields, or extension points unless
-  a current requirement or caller uses them. Prefer the smallest design that satisfies the
-  requested behavior and minimal file changes.
-- **Do not introduce defensive abstractions for hypothetical callers.** Cover real API, hook,
-  task, and model entry points used by this project; do not build global guardrails for
-  theoretical future entry points without an explicit requirement.
+Design discipline follows `../workflow/AGENTS.md`; the rules below add Django-specific requirements.
+
 - `editable=False` is used for system-maintained or derived fields such as UUIDs, UIDs, and
   certificate metadata. Do not add it merely as a hypothetical Django Admin policy. API
   read-only behavior belongs in serializer `read_only_fields`, following existing serializers.
@@ -175,7 +166,7 @@ class MyModel(UuidAuditedModel):
 - `Service.ptype` is only the Pod selector (`spec.selector.type`). Multiple Services
   may use the same ptype. Never derive a Service name from ptype in new code.
 - Service detail endpoints use `/services/{name}/`, matching Gateway and Route.
-  Legacy `app.id` / `app.id-ptype` names belong only to data migration and the
+  `app.id` / `app.id-ptype` names are valid only in data migration and the
   system-managed default web Service (`name=app.id`).
 
 ### App Networking Refresh
@@ -380,9 +371,8 @@ validation), custom upserts call `save(app=self.get_app(), ...)`, and hooks
 
 ### Naming Convention: snake_case API + CamelCaseJSONField
 
-The API uses **snake_case** for all field names. K8s data stored in JSONFields
-uses camelCase internally (matching K8s API conventions), but is exposed as
-snake_case in API responses.
+The wire-format contract follows the Controller API Contract in `../workflow/AGENTS.md`;
+the rules below define how this repository implements it.
 
 **`CamelCaseJSONField`** (in `api/serializers/__init__.py`, extends `JSONFieldSerializer`):
 - **Input** (`to_internal_value`): converts snake_case keys to camelCase before
@@ -603,7 +593,7 @@ Resources are auto-registered and accessible via `scheduler_client.<plural_name>
   context around their full transaction so conflicts precede persisted changes. `Release.deploy()`
   persists `deployed_ptypes` and registers only Celery dispatch with `on_commit`; dispatch failure
   also releases the lock. Dispatches include both Release and App primary keys plus the owner token.
-  A worker whose Release disappeared releases its owned ptypes; legacy messages without an App
+  A worker whose Release disappeared releases its owned ptypes; messages without an App
   primary key remain terminal and leave any unknown lock to its normal TTL.
 - Pipeline workers release only ptypes held by their owner token. Per-ptype owner sets preserve
   later holders after TTL expiry and support overlapping force deploys; `CacheLock` continues to
@@ -618,7 +608,7 @@ Resources are auto-registered and accessible via `scheduler_client.<plural_name>
   `controller-cronjob-hourly.yaml`, and `controller-cronjob-daily.yaml`. Add new
   15-minute work to the quarter template instead of creating another 15-minute
   schedule.
-- Usage outbox recovery and `sync_app_replicas` currently run as containers in the
+- Usage outbox recovery and `sync_app_replicas` run as containers in the
   quarter CronJob. The quarter job always renders because replica synchronization is
   a community feature; the Usage recovery command is safe when
   `WORKFLOW_MANAGER_URL` is unset. Keep `concurrencyPolicy: Forbid` and the fixed
@@ -668,14 +658,6 @@ class MyModelTest(DryccTestCase):
 
 **Local testing:** Use the project's `.venv` at the project root.
 
-**Prefer already-running local PostgreSQL and Valkey/Redis services.** Before starting
-containerized dependencies or considering SQLite, check for local services on Unix sockets
-(`/var/run/postgresql/.s.PGSQL.5432`, `/tmp/.s.PGSQL.5432`) or `127.0.0.1:5432` /
-`127.0.0.1:6379`. Also check `podman ps` and local processes when host CLI tools are absent;
-containerized local services are still local dependencies. Set `DRYCC_DATABASE_URL` and
-`DRYCC_VALKEY_URL` to the discovered services. SQLite is only a fallback and cannot run tests
-that use PostgreSQL-specific features such as `jsonb_set`.
-
 ```bash
 cd rootfs
 DRYCC_DATABASE_URL='postgres://postgres:@127.0.0.1:5432/postgres' \
@@ -704,16 +686,16 @@ make test-e2e-extended  # full E2E profile
 
 ### New Feature Coverage (required)
 
-Every new Controller feature must ship with tests at the layer it changes:
+Test discipline follows `../workflow/AGENTS.md`; the rules below map it to this repository's
+layers:
 
-- **Unit tests are mandatory** for new model fields or methods, scheduler
-  operations, admission handlers, Celery tasks, management commands, and
-  chart-rendered behavior. Add them to `api/tests` or `scheduler/tests`.
-- **E2E is mandatory** when the feature changes real Kubernetes behavior,
-  admission, chart wiring, Celery/CronJob execution, volumes/CSI, usage
-  delivery, networking, archive, or reconciliation. Add a scenario function in
-  `_tests/controller-e2e.sh` and its assertions in `_tests/e2e_client.py`, then
-  wire it into `CORE_SCENARIOS` or `EXTENDED_SCENARIOS`.
+- New model fields or methods, scheduler operations, admission handlers, Celery tasks,
+  management commands, and chart-rendered behavior get unit tests in `api/tests` or
+  `scheduler/tests`.
+- Features that change real Kubernetes behavior, admission, chart wiring, Celery/CronJob
+  execution, volumes/CSI, usage delivery, networking, archive, or reconciliation get a
+  scenario function in `_tests/controller-e2e.sh` and its assertions in
+  `_tests/e2e_client.py`, wired into `CORE_SCENARIOS` or `EXTENDED_SCENARIOS`.
 - **New CronJob work** must be asserted by the `install` scenario (CronJob
   name, containers, and schedule) and, when it mutates state, by a dedicated
   scenario. Existing examples: `usage-outbox` (outbox delivery) and
@@ -721,15 +703,7 @@ Every new Controller feature must ship with tests at the layer it changes:
 - **New webhook or HPA work** must be covered by `admission` (callable
   webhook, dry-run no-write, structure mirror) and `reconcile` (managed HPA
   repair), not only unit tests.
-- Update `_tests/README.md` with the scenario and any new environment
-  variables. The full extended profile (`make test-e2e-extended`) must pass
-  before claiming a feature complete.
-
-## Vibe Coding Rules
-
-- **Write tests alongside code.** Every new feature, model, view, or serializer must have corresponding test cases in `api/tests/test_<name>.py`.
-- **Do not commit code without tests.** If you implement a new endpoint, model method, or scheduler resource, add tests that verify the behavior.
-- **Run tests locally before reporting completion.** Use the `.venv` Python interpreter from the project root to run `api.scheduler.tests`.
+- Update `_tests/README.md` with the scenario and any new environment variables.
 
 ## Import Conventions
 
