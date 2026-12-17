@@ -117,7 +117,7 @@ DRYCC_VOLUME_CLAIM_TEMPLATE = """
 {% endif %}
 """
 
-# OSS 静态 PV 模板：与 charts/controller/files/volume-template.json 的 oss 分支一致。
+# OSS static PV template: matches the oss branch of charts/controller/files/volume-template.json.
 DRYCC_VOLUME_TEMPLATE = """
 {% if type == 'oss' %}
 {

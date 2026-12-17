@@ -611,7 +611,7 @@ class VolumeTest(DryccTransactionTestCase):
         self.assertIn(out, "done\n")
 
     def test_oss_volume_provisioning(self, mock_requests):
-        """OSS 卷：PV 用自研 driver + secretRef，凭证落 Secret 而非 mountOptions。"""
+        """OSS volume: the PV uses the in-house driver + secretRef, with credentials stored in a Secret rather than mountOptions."""
         app = App.objects.get(id=self.app_id)
         with (
             mock.patch('scheduler.resources.pv.PersistentVolume.create') as pv_create,
@@ -653,7 +653,7 @@ class VolumeTest(DryccTransactionTestCase):
             data={'accessKeyID': 'AK', 'secretAccessKey': 'SK'})
 
     def test_oss_volume_default_backend(self, mock_requests):
-        """不传 backend 时 mountOptions 不含 backend 条目（driver 默认 mountpoint）。"""
+        """When backend is not provided, mountOptions contains no backend entry (the driver's default mountpoint)."""
         app = App.objects.get(id=self.app_id)
         with (
             mock.patch('scheduler.resources.pv.PersistentVolume.create') as pv_create,
@@ -677,7 +677,7 @@ class VolumeTest(DryccTransactionTestCase):
         self.assertFalse(any(opt.startswith('backend ') for opt in mount_options))
 
     def test_oss_volume_invalid_backend(self, mock_requests):
-        """非法 backend 被 schema 拒绝。"""
+        """An invalid backend is rejected by the schema."""
         response = self.client.post(
             '/v2/apps/{}/volumes'.format(self.app_id),
             data={
@@ -690,7 +690,7 @@ class VolumeTest(DryccTransactionTestCase):
         self.assertEqual(response.status_code, 400, response.data)
 
     def test_oss_volume_delete_cleans_secret(self, mock_requests):
-        """删除 OSS 卷时同时清理 PV/PVC 与凭证 Secret。"""
+        """Deleting an OSS volume also cleans up the PV/PVC and the credentials Secret."""
         app = App.objects.get(id=self.app_id)
         with (
             mock.patch('scheduler.resources.pv.PersistentVolume.create'),

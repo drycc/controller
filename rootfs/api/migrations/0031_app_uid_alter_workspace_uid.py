@@ -6,8 +6,9 @@ from django.db import migrations, models
 def set_app_uids(apps, schema_editor):
     App = apps.get_model('api', 'App')
     
-    # 模拟 get_next_uid 的类似逻辑，或者是直接调用，但需要防范现有库里全是 null 导致的 TypeError
-    # 使用 id 排序来保证赋值的确定性
+    # Replicate logic similar to get_next_uid (or call it directly), but guard against
+    # a TypeError when existing rows in the database are all null
+    # Order by id to guarantee deterministic assignment
     uid = App.objects.aggregate(models.Max('uid'))['uid__max'] or 0
     for app in App.objects.filter(uid__isnull=True).order_by('created'):
         uid += 1

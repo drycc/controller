@@ -75,7 +75,7 @@ class Volume(K8sReconcileMixin, UuidAuditedModel):
 
     @property
     def oss_secret_name(self):
-        """OSS 卷的凭证 Secret 名（与 PV 的 secretRef 对应）。"""
+        """Name of the Secret holding the OSS volume credentials (matches the PV's secretRef)."""
         return "{}-oss-creds".format(self.name)
 
     @transaction.atomic
@@ -230,7 +230,7 @@ class Volume(K8sReconcileMixin, UuidAuditedModel):
             raise ServiceUnavailable(msg) from e
 
     def _save_oss_secret(self):
-        """OSS 凭证写入 Secret，PV 通过 nodeStageSecretRef/nodePublishSecretRef 引用。"""
+        """Write OSS credentials into a Secret referenced by the PV via nodeStageSecretRef/nodePublishSecretRef."""
         params = self.parameters.get(self.type, {})
         data = {
             'accessKeyID': params['access_key'],
