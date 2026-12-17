@@ -230,7 +230,8 @@ class Volume(K8sReconcileMixin, UuidAuditedModel):
             raise ServiceUnavailable(msg) from e
 
     def _save_oss_secret(self):
-        """Write OSS credentials into a Secret referenced by the PV via nodeStageSecretRef/nodePublishSecretRef."""
+        """Write OSS credentials into a Secret referenced by the PV via
+        nodeStageSecretRef/nodePublishSecretRef."""
         params = self.parameters.get(self.type, {})
         data = {
             'accessKeyID': params['access_key'],

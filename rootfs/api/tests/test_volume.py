@@ -611,7 +611,8 @@ class VolumeTest(DryccTransactionTestCase):
         self.assertIn(out, "done\n")
 
     def test_oss_volume_provisioning(self, mock_requests):
-        """OSS volume: the PV uses the in-house driver + secretRef, with credentials stored in a Secret rather than mountOptions."""
+        """OSS volume: the PV uses the in-house driver + secretRef, with
+        credentials stored in a Secret rather than mountOptions."""
         app = App.objects.get(id=self.app_id)
         with (
             mock.patch('scheduler.resources.pv.PersistentVolume.create') as pv_create,
@@ -653,7 +654,8 @@ class VolumeTest(DryccTransactionTestCase):
             data={'accessKeyID': 'AK', 'secretAccessKey': 'SK'})
 
     def test_oss_volume_default_backend(self, mock_requests):
-        """When backend is not provided, mountOptions contains no backend entry (the driver's default mountpoint)."""
+        """When backend is not provided, mountOptions contains no backend
+        entry (the driver's default mountpoint)."""
         app = App.objects.get(id=self.app_id)
         with (
             mock.patch('scheduler.resources.pv.PersistentVolume.create') as pv_create,
