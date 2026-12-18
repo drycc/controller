@@ -38,6 +38,7 @@ spec:
         - -u
         - $(DRYCC_DATABASE_URL),$(DRYCC_VALKEY_URL),$(DRYCC_DATABASE_REPLICA_URL)
         {{- include "controller-api.envs" . | indent 8 }}
+        {{- include "controller.caInitContainer" . | indent 6 }}
       containers:
       - name: drycc-controller-api
         image: {{.Values.imageRegistry}}/{{.Values.imageOrg}}/controller:{{.Values.imageTag}}
@@ -77,11 +78,14 @@ spec:
           {{- toYaml . | nindent 10 }}
         {{- end }}
         {{- include "controller-api.envs" . | indent 8 }}
+        {{- include "controller.caEnv" . | indent 8 }}
         volumeMounts:
         - name: controller-config
           readOnly: false
           mountPath: /etc/controller
+        {{- include "controller.caVolumeMounts" . | indent 8 }}
       volumes:
       - name: controller-config
         configMap:
           name: controller-config
+      {{- include "controller.caVolumes" . | indent 6 }}

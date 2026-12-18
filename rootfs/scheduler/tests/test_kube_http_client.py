@@ -13,6 +13,39 @@ from django.test import TestCase
 import scheduler
 
 
+class CreateK8sSessionTest(TestCase):
+    """The Kubernetes session must not inherit CA settings for Passport calls."""
+
+    def test_session_ignores_environment_ca_bundles(self):
+        with mock.patch(
+            'scheduler.get_serviceaccount_credentials',
+            return_value=(
+                'test-token',
+                '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt',
+            ),
+        ):
+            session = scheduler._create_k8s_session(True)
+
+        self.assertFalse(session.trust_env)
+        self.assertEqual(
+            session.verify,
+            '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt',
+        )
+
+    def test_session_disables_verification_without_environment_trust(self):
+        with mock.patch(
+            'scheduler.get_serviceaccount_credentials',
+            return_value=(
+                'test-token',
+                '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt',
+            ),
+        ), mock.patch('urllib3.disable_warnings'):
+            session = scheduler._create_k8s_session(False)
+
+        self.assertFalse(session.trust_env)
+        self.assertFalse(session.verify)
+
+
 class KubeHTTPClientTest(TestCase):
     """Tests kubernetes HTTP client version calls"""
 

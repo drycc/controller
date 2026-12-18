@@ -126,11 +126,7 @@ env:
 {{- end }}
 {{- if .Values.passport.enabled }}
 - name: DRYCC_PASSPORT_URL
-{{- if .Values.global.certManagerEnabled }}
   value: https://drycc-passport.{{ .Values.global.platformDomain }}
-{{- else }}
-  value: http://drycc-passport.{{ .Values.global.platformDomain }}
-{{- end }}
 - name: DRYCC_PASSPORT_KEY
   valueFrom:
     secretKeyRef:
@@ -202,4 +198,54 @@ env:
 {{- include "controller.envs" . }}
 - name: DRYCC_CONTROLLER_RUNNER
   value: mutate
+{{- end }}
+
+{{/*
+Self-signed platform TLS: Controller processes that call Passport's external
+hostname (API and Celery) must trust the platform certificate. The bundle
+merges the image's public CA store with the platform certificate, because
+REQUESTS_CA_BUNDLE replaces the default store rather than appending to it.
+ACME certificates are publicly trusted, so nothing is injected in that mode.
+*/}}
+{{- define "controller.caEnv" }}
+{{- if eq .Values.global.certificateIssuer "selfSigned" }}
+- name: REQUESTS_CA_BUNDLE
+  value: /ca-bundle/drycc-ca.crt
+{{- end }}
+{{- end }}
+
+{{- define "controller.caInitContainer" }}
+{{- if eq .Values.global.certificateIssuer "selfSigned" }}
+- name: drycc-controller-ca-bundle
+  image: {{ .Values.imageRegistry }}/{{ .Values.imageOrg }}/controller:{{ .Values.imageTag }}
+  imagePullPolicy: {{ .Values.imagePullPolicy }}
+  command:
+  - sh
+  - -c
+  - cat /etc/ssl/certs/ca-certificates.crt /certs/tls.crt > /ca-bundle/drycc-ca.crt
+  volumeMounts:
+  - name: drycc-tls
+    mountPath: /certs
+    readOnly: true
+  - name: ca-bundle
+    mountPath: /ca-bundle
+{{- end }}
+{{- end }}
+
+{{- define "controller.caVolumeMounts" }}
+{{- if eq .Values.global.certificateIssuer "selfSigned" }}
+- name: ca-bundle
+  mountPath: /ca-bundle
+  readOnly: true
+{{- end }}
+{{- end }}
+
+{{- define "controller.caVolumes" }}
+{{- if eq .Values.global.certificateIssuer "selfSigned" }}
+- name: drycc-tls
+  secret:
+    secretName: drycc-tls
+- name: ca-bundle
+  emptyDir: {}
+{{- end }}
 {{- end }}

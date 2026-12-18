@@ -30,6 +30,11 @@ def _create_k8s_session(k8s_api_verify_tls):
     """Create a new requests.Session configured for the Kubernetes API."""
     token, ca_cert = get_serviceaccount_credentials()
     session = requests.Session()
+    # The Controller injects REQUESTS_CA_BUNDLE for Passport calls in
+    # self-signed mode. The Kubernetes API uses its own service-account CA, so
+    # the session must ignore environment CA and proxy settings; otherwise the
+    # platform bundle replaces the cluster CA and every API call fails TLS.
+    session.trust_env = False
     session.headers = {
         'Authorization': 'Bearer ' + token,
         'Content-Type': 'application/json',

@@ -209,5 +209,8 @@ global:
   #
   # This will be the hostname that is used to build endpoints such as "drycc.$HOSTNAME"
   platformDomain: ""
-  # Whether cert_manager is enabled to automatically generate controller certificates
-  certManagerEnabled: true
+  # How the platform certificate is issued. Every platform endpoint serves
+  # HTTPS; the Controller registers https Passport and OAuth URLs in both modes.
+  #   acme       publicly trusted certificate (public domain required)
+  #   selfSigned cert-manager self-signed certificate (private/IP names)
+  certificateIssuer: selfSigned

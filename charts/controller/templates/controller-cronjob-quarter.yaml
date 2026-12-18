@@ -23,6 +23,7 @@ spec:
           restartPolicy: OnFailure
           serviceAccount: drycc-controller
           initContainers:
+          {{- include "controller.caInitContainer" . | indent 10 }}
           - name: drycc-controller-init
             image: {{.Values.imageRegistry}}/{{.Values.imageOrg}}/python-dev:latest
             imagePullPolicy: {{.Values.imagePullPolicy}}
@@ -48,10 +49,12 @@ spec:
             - python -u /workspace/manage.py upload_pending_usage
             {{- end }}
             {{- include "controller-job.envs" . | indent 12 }}
+            {{- include "controller.caEnv" . | indent 12 }}
             volumeMounts:
             - name: controller-config
               readOnly: false
               mountPath: /etc/controller
+            {{- include "controller.caVolumeMounts" . | indent 12 }}
           - image: {{.Values.imageRegistry}}/{{.Values.imageOrg}}/controller:{{.Values.imageTag}}
             imagePullPolicy: {{.Values.imagePullPolicy}}
             name: drycc-controller-sync-app-replicas
@@ -73,3 +76,4 @@ spec:
           - name: controller-config
             configMap:
               name: controller-config
+          {{- include "controller.caVolumes" . | indent 10 }}
