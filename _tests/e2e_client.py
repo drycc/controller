@@ -562,6 +562,51 @@ def networking():
     delete_if_exists(api, app)
 
 
+def assert_not_found(kind, name, namespace):
+    try:
+        kubectl_json(kind, name, namespace)
+    except subprocess.CalledProcessError as error:
+        assert "NotFound" in error.stderr or "not found" in error.stderr, error.stderr
+        return
+    raise AssertionError(f"{kind}/{name} exists in {namespace}")
+
+
+def networking_tls_mode(api, app, mode):
+    workspace = workspace_name(app)
+    ensure_workspace(api, workspace)
+    delete_if_exists(api, app)
+    create_app(api, app, workspace)
+    domain = f"{app}.example.test"
+    api.post(f"/v2/apps/{app}/domains", {"domain": domain, "ptype": "web"})
+    api.post(f"/v2/apps/{app}/tls", {"https_enforced": True})
+    api.post(f"/v2/apps/{app}/tls", {"certs_auto_enabled": True})
+    # Listener rendering is covered by networking; these modes only change issuance.
+    if mode == "external":
+        assert_not_found("issuer", app, app)
+        assert_not_found("certificate", f"{app}-auto-tls", app)
+    else:
+        issuer = kubectl_json("issuer", app, app)
+        if mode == "selfSigned":
+            assert issuer["spec"].get("selfSigned") == {}, issuer
+            assert "acme" not in issuer["spec"], issuer
+        else:
+            assert "acme" in issuer["spec"], issuer
+        assert kubectl_json("certificate", f"{app}-auto-tls", app)
+    delete_if_exists(api, app)
+
+
+@scenario("networking-selfsigned")
+def networking_selfsigned():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    networking_tls_mode(api, "e2e-net-selfsigned", "selfSigned")
+
+
+@scenario("networking-external")
+def networking_external():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    networking_tls_mode(api, "e2e-net-external", "external")
+
+
 @scenario("volumes-nfs")
 def volumes_nfs():
     api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))

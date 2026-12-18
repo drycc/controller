@@ -40,6 +40,10 @@ grep -q 'secretName: drycc-tls' <<<"$default_render" \
   || { echo "missing the drycc-tls certificate secret volume" >&2; exit 1; }
 grep -q 'cat /etc/ssl/certs/ca-certificates.crt /certs/tls.crt' <<<"$default_render" \
   || { echo "the CA init container must merge the system bundle with the platform certificate" >&2; exit 1; }
+grep -q 'name: DRYCC_CERTIFICATE_ISSUER' <<<"$default_render" \
+  || { echo "missing DRYCC_CERTIFICATE_ISSUER env" >&2; exit 1; }
+grep -q 'value: "selfSigned"' <<<"$default_render" \
+  || { echo "expected the self-signed issuer env value" >&2; exit 1; }
 
 cronjob_render="$(helm template test "$workdir/controller" \
   --set global.platformDomain=example.test \
@@ -66,5 +70,11 @@ if grep -q 'secretName: drycc-tls' <<<"$acme_render"; then
   echo "ACME mode must not mount the platform certificate" >&2
   exit 1
 fi
+
+external_render="$(render --set passport.enabled=false --set global.certificateIssuer=external)"
+grep -q 'name: DRYCC_CERTIFICATE_ISSUER' <<<"$external_render" \
+  || { echo "issuer mode must be set without the Passport subchart" >&2; exit 1; }
+grep -q 'value: "external"' <<<"$external_render" \
+  || { echo "expected the external issuer env value" >&2; exit 1; }
 
 echo "passport TLS render gate passed"

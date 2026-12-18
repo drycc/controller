@@ -1,5 +1,6 @@
 import copy
 import logging
+from django.conf import settings
 from django.db import models
 from django.db import transaction
 from django.contrib.auth import get_user_model
@@ -73,18 +74,27 @@ class TLS(UuidAuditedModel):
 
     def refresh_issuer_to_k8s(self):
         name = namespace = self.app.id
+        if settings.DRYCC_CERTIFICATE_ISSUER == 'external':
+            # Operator-provided certificates are attached by Domain.certificate;
+            # no cert-manager Issuer is created in external mode.
+            return
         try:
-            if self.issuer["key_id"] and self.issuer["key_secret"]:
-                self._refresh_secret_to_k8s()
-            data = copy.deepcopy(self.issuer)
-            data["parent_refs"] = [
-                {
-                    "group": "gateway.networking.k8s.io",
-                    "kind": "Gateway",
-                    "name": gateway.name,
-                }
-                for gateway in self.app.networking_gateways
-            ]
+            if settings.DRYCC_CERTIFICATE_ISSUER == 'selfSigned':
+                # Private/IP-based domains cannot satisfy a public ACME
+                # challenge, so the per-app Issuer is self-signed.
+                data = {'selfSigned': {}}
+            else:
+                if self.issuer["key_id"] and self.issuer["key_secret"]:
+                    self._refresh_secret_to_k8s()
+                data = copy.deepcopy(self.issuer)
+                data["parent_refs"] = [
+                    {
+                        "group": "gateway.networking.k8s.io",
+                        "kind": "Gateway",
+                        "name": gateway.name,
+                    }
+                    for gateway in self.app.networking_gateways
+                ]
             try:
                 version = self.scheduler.issuer.get(
                     namespace, name, ignore_exception=False).json()["metadata"]["resourceVersion"]
@@ -97,6 +107,10 @@ class TLS(UuidAuditedModel):
             raise ServiceUnavailable('Kubernetes issuer could not be created') from e
 
     def refresh_certificate_to_k8s(self):
+        if settings.DRYCC_CERTIFICATE_ISSUER == 'external':
+            # No automatic certificate is created in external mode; the
+            # operator attaches an existing Secret per domain instead.
+            return
         namespace, name = self.app.id, f"{self.app.id}-auto-tls"
         if self.certs_auto_enabled:
             hosts = [domain.domain for domain in self.app.networking_domains]

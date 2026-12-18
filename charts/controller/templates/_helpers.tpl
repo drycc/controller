@@ -124,6 +124,8 @@ env:
 - name: "DRYCC_VICTORIAMETRICS_URL"
   value: "http://drycc-victoriametrics-vmselect:8481/select/multitenant/prometheus"
 {{- end }}
+- name: DRYCC_CERTIFICATE_ISSUER
+  value: {{ .Values.global.certificateIssuer | default "selfSigned" | quote }}
 {{- if .Values.passport.enabled }}
 - name: DRYCC_PASSPORT_URL
   value: https://drycc-passport.{{ .Values.global.platformDomain }}

@@ -36,9 +36,9 @@ _tests/controller-e2e.sh --list | grep -qx install
 
 - `core` (default): install, auth, app lifecycle, deploy/scale, admission,
   archive, resource quota, and the legacy upgrade Job migration. This is the PR gate.
-- `extended`: adds networking, NFS and OSS/CSI volumes, usage outbox,
-  reconciliation, replica synchronization, and orphan Namespace cleanup. Runs on main,
-  tags, and nightly.
+- `extended`: adds networking, issuer-mode networking, NFS and OSS/CSI volumes,
+  usage outbox, reconciliation, replica synchronization, and orphan Namespace
+  cleanup. Runs on main, tags, and nightly.
 
 ## Make targets
 
@@ -74,8 +74,13 @@ same agent as `build-linux`/`chart`.
 Core: `install`, `auth`, `app-lifecycle`, `deploy-scale`, `admission`,
 `archive`, `resource-quota`, `upgrade-job`.
 
-Extended: `networking`, `volumes-nfs`, `volumes-oss`, `usage-outbox`,
-`reconcile`, `sync-replicas`, `namespace-cleanup`.
+Extended: `networking`, `networking-selfsigned`, `networking-external`,
+`volumes-nfs`, `volumes-oss`, `usage-outbox`, `reconcile`, `sync-replicas`,
+`namespace-cleanup`.
+
+The issuer-mode scenarios upgrade the chart with `E2E_ISSUER_MODE=selfSigned`
+and `E2E_ISSUER_MODE=external` respectively. They assert the per-app Issuer and
+automatic Certificate objects without requiring certificate issuance.
 
 The `upgrade-job` scenario upgrades an existing fixed-name non-hook Job to the
 current pre-upgrade hook Job. It builds a disposable target image containing a generated,
@@ -118,6 +123,7 @@ environment and need no additional variables.
 | `E2E_INITIAL_CHART` | current chart | Initial chart, such as a released non-hook Job chart |
 | `E2E_UPGRADE_CHART` | current chart | Target chart for the `upgrade-job` scenario |
 | `E2E_HELM_TIMEOUT` | `600s` | Helm install/upgrade/rollback wait timeout |
+| `E2E_ISSUER_MODE` | `acme` | Per-app issuer mode for issuer-mode scenarios |
 | `DEV_REGISTRY` | set by Woodpecker secret (no default) | Registry for the built image |
 | `CODENAME` | set by Woodpecker secret (no default) | Base image codename |
 | `VERSION` | `git-<short SHA>` | Image tag |
@@ -151,4 +157,4 @@ environment and need no additional variables.
 On failure the script prints the `drycc` Pods, events, webhook configuration,
 and the artifact directory. `E2E_KEEP=1` preserves everything for debugging.
 
-The extended profile includes 15 scenarios, including both OSS backends on release tags.
+The extended profile includes 17 scenarios, including both OSS backends on release tags.

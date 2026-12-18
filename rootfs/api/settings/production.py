@@ -455,6 +455,10 @@ EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
 EMAIL_USE_TLS = os.environ.get('EMAIL_USE_TLS', 'false').lower() == "true"
 EMAIL_USE_SSL = os.environ.get('EMAIL_USE_SSL', 'false').lower() == "true"
 
+# Certificate issuer mode for per-app TLS. One of selfSigned, acme, external.
+# external disables automatic issuance and expects operator-provided Secrets.
+DRYCC_CERTIFICATE_ISSUER = os.environ.get('DRYCC_CERTIFICATE_ISSUER', 'acme')
+
 # Oauth settings
 DRYCC_PASSPORT_URL = os.environ.get('DRYCC_PASSPORT_URL', 'https://127.0.0.1:8000')
 DRYCC_REGISTER_URL = os.environ.get(

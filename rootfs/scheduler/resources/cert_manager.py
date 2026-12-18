@@ -16,22 +16,26 @@ class Issuer(Resource):
                 "name": name,
                 "namespace": namespace,
             },
-            "spec": {
-                "acme": {
-                    "email": "drycc@drycc.cc",
-                    "privateKeySecretRef": {
-                        "name": f"{name}-acme-private-key-secret"
-                    },
-                    "server": kwargs["server"],
-                    "solvers": [{
-                        "http01": {
-                            "gatewayHTTPRoute": {
-                                "parentRefs": kwargs["parent_refs"]
+            "spec": (
+                {"selfSigned": {}}
+                if kwargs.get("selfSigned") is not None
+                else {
+                    "acme": {
+                        "email": "drycc@drycc.cc",
+                        "privateKeySecretRef": {
+                            "name": f"{name}-acme-private-key-secret"
+                        },
+                        "server": kwargs["server"],
+                        "solvers": [{
+                            "http01": {
+                                "gatewayHTTPRoute": {
+                                    "parentRefs": kwargs["parent_refs"]
+                                }
                             }
-                        }
-                    }]
+                        }]
+                    }
                 }
-            }
+            )
         }
         if "version" in kwargs:
             data["metadata"]["resourceVersion"] = kwargs.get("version")

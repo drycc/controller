@@ -250,8 +250,8 @@ install_controller() {
     --set database.enabled=false --set valkey.enabled=false
     --set passport.enabled=false --set victoriametrics.enabled=false
     # The e2e Passport is a plain-HTTP stub, so no platform certificate or CA
-    # bundle is involved; acme disables the self-signed CA injection.
-    --set global.certificateIssuer=acme
+    # bundle is involved; acme disables the self-signed CA injection by default.
+    --set "global.certificateIssuer=${E2E_ISSUER_MODE:-acme}"
     --set registry.enabled=true
     --set environment.DRYCC_CONTROLLER_THROTTLE_RATES_USER=10000/min
     --set environment.DRYCC_CONTROLLER_THROTTLE_RATES_ANON=10000/min

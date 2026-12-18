@@ -43,7 +43,7 @@ if ! command -v docker > /dev/null 2>&1 && command -v podman > /dev/null 2>&1; t
 fi
 
 CORE_SCENARIOS=(install auth app-lifecycle deploy-scale admission archive resource-quota upgrade-job)
-EXTENDED_SCENARIOS=(networking volumes-nfs volumes-oss usage-outbox reconcile sync-replicas namespace-cleanup)
+EXTENDED_SCENARIOS=(networking networking-selfsigned networking-external volumes-nfs volumes-oss usage-outbox reconcile sync-replicas namespace-cleanup)
 
 scenario_install() {
   kubectl -n drycc rollout status deployment/drycc-controller-api --timeout=300s
@@ -182,6 +182,21 @@ scenario_upgrade_job() {
 scenario_networking() {
   python3 "$SCRIPT_DIR/e2e_client.py" networking
 }
+scenario_networking_selfsigned() {
+  # The platform CA mount needs a Secret even though Passport is disabled here.
+  kubectl -n drycc create secret generic drycc-tls --from-literal=tls.crt= \
+    --dry-run=client -o yaml | kubectl apply -f -
+  E2E_ISSUER_MODE=selfSigned install_controller "$REPO_ROOT/charts/controller"
+  restart_port_forward
+  python3 "$SCRIPT_DIR/e2e_client.py" networking-selfsigned
+}
+
+scenario_networking_external() {
+  E2E_ISSUER_MODE=external install_controller "$REPO_ROOT/charts/controller"
+  restart_port_forward
+  python3 "$SCRIPT_DIR/e2e_client.py" networking-external
+}
+
 scenario_volumes_nfs() {
   python3 "$SCRIPT_DIR/e2e_client.py" volumes-nfs
 }

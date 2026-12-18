@@ -30,6 +30,14 @@ class IssuerTest(TestCase):
             "https://acme-v02.api.letsencrypt.org/directory"
         )
 
+    def test_self_signed_issuer(self):
+        self.scheduler.ns.create("test-issuer")
+        response = self.scheduler.issuer.create(
+            "test-issuer", "test-issuer", selfSigned={})
+        self.assertEqual(response.status_code, 201)
+        response = self.scheduler.issuer.get("test-issuer", "test-issuer")
+        self.assertEqual(response.json()["spec"], {"selfSigned": {}})
+
     def test_issuer_put(self):
         response = self.create_issuer("test-issuer", "test-issuer")
         self.assertEqual(response.status_code, 201)
