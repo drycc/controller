@@ -85,8 +85,8 @@ EOF
 cat > "$workdir/addon-api-provisioning.sh" <<'EOF'
 set -Eeuo pipefail
 mkdir -p "$E2E_TMP"
-expected_commit=4e9a55fd7d7d810e9dea30b938f7c5c2572e1745
-expected_repository="$REPO_ROOT/_tests/fixtures/addon-api-4e9a55fd.bundle"
+expected_commit=e7a979f7c756113f3c901aeafba87ec51a16f23f
+expected_repository="$REPO_ROOT/_tests/fixtures/addon-api-e7a979f7.bundle"
 unset E2E_ADDON_API_REPOSITORY E2E_ADDON_API_COMMIT E2E_ADDON_API_CHART
 
 cat > "$E2E_TMP/verify.sh" <<'VERIFY'
