@@ -575,6 +575,11 @@ Resources are auto-registered and accessible via `scheduler_client.<plural_name>
 - Numbered sequentially: `0033_xxx.py`
 - If `makemigrations` fails due to serialization issues (e.g., complex validators), write the migration manually
 - Dependencies: `('api', '0032_previous')`
+- Resource identity columns are expand-only. Pair state operations with an explicitly
+  irreversible physical operation and PostgreSQL `ADD COLUMN IF NOT EXISTS` so database
+  reversal raises `IrreversibleError` without dropping the column, while application
+  rollback retains the nullable column and re-upgrade remains safe. Identity backfills
+  must update only NULL rows and must never overwrite an explicit custom value.
 
 ## Celery Tasks
 

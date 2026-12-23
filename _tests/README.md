@@ -89,6 +89,35 @@ Woodpecker step uses `_tests/with-addon-api.sh` to clone the pinned API commit f
 checked-in git bundle into a temporary checkout and pass its chart through
 `E2E_ADDON_API_CHART`; it does not use a pre-existing sibling checkout.
 
+Regenerate the pinned bundle whenever the Addon API source advances. Run these
+commands from the Controller repository root with the intended API commit checked
+out at `../api`:
+
+```bash
+api_commit=$(git -C ../api rev-parse HEAD)
+api_short=$(git -C ../api rev-parse --short=8 HEAD)
+api_bundle="$PWD/_tests/fixtures/addon-api-${api_short}.bundle"
+git -C ../api bundle create "$api_bundle" refs/heads/feat/addon-platform
+git bundle list-heads "$api_bundle"
+git bundle verify "$api_bundle"
+test "$(git bundle list-heads "$api_bundle" refs/heads/feat/addon-platform \
+  | awk '{print $1}')" = "$api_commit"
+```
+
+Set both defaults in `_tests/with-addon-api.sh`, the expected bundle path and
+commit in `_tests/e2e-harness-test.sh`, and the environment table below to the
+same commit. Remove the superseded bundle and advance Workflow and provider-helm
+API source pins in the same delivery. Confirm clean default provisioning and
+pin agreement with:
+
+```bash
+export api_commit
+env -u E2E_ADDON_API_REPOSITORY -u E2E_ADDON_API_COMMIT -u E2E_ADDON_API_CHART \
+  _tests/with-addon-api.sh bash -c \
+  'test "$(git -C "${E2E_ADDON_API_CHART%/charts/api}" rev-parse HEAD)" = "$api_commit"'
+make test-e2e-harness
+```
+
 The issuer-mode scenarios upgrade the chart with `E2E_ISSUER_MODE=selfSigned`
 and `E2E_ISSUER_MODE=external` respectively. They assert the per-app Issuer and
 automatic Certificate objects without requiring certificate issuance.
@@ -134,6 +163,8 @@ environment and need no additional variables.
 | `E2E_INITIAL_CHART` | current chart | Initial chart, such as a released non-hook Job chart |
 | `E2E_UPGRADE_CHART` | current chart | Target chart for the `upgrade-job` scenario |
 | `E2E_ADDON_API_CHART` | `../api/charts/api` | Shared Addon API chart used by the `addons` scenario |
+| `E2E_ADDON_API_REPOSITORY` | `_tests/fixtures/addon-api-b9285626.bundle` | API git bundle cloned by `_tests/with-addon-api.sh` |
+| `E2E_ADDON_API_COMMIT` | `b9285626e16782a11f92d26af5ee7dd0ceb36d2f` | Exact detached API commit required by `_tests/with-addon-api.sh` |
 | `E2E_HELM_TIMEOUT` | `600s` | Helm install/upgrade/rollback wait timeout |
 | `E2E_ISSUER_MODE` | `acme` | Per-app issuer mode for issuer-mode scenarios |
 | `DEV_REGISTRY` | set by Woodpecker secret (no default) | Registry for the built image |

@@ -14,6 +14,7 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.db import connection
+from django.db.migrations.exceptions import IrreversibleError
 from django.db.migrations.executor import MigrationExecutor
 from django.test import override_settings
 
@@ -471,10 +472,14 @@ class AddonInstanceMigrationTest(DryccTransactionTestCase):
             SimpleNamespace(kind=kind, resource_plural=None, save=mock.Mock())
             for kind in ('Generic', 'AWSRDS', 'Valkey')
         ]
+        instances.append(
+            SimpleNamespace(kind='Generic', resource_plural='generics', save=mock.Mock()))
 
         class Objects:
             def __init__(self):
                 self.query_aliases = []
+                self.filter_kwargs = []
+                self.null_only = False
 
             def using(self, alias):
                 self.query_aliases.append(alias)
@@ -483,8 +488,18 @@ class AddonInstanceMigrationTest(DryccTransactionTestCase):
             def all(self):
                 return self
 
+            def filter(self, **kwargs):
+                self.filter_kwargs.append(kwargs)
+                self.null_only = kwargs == {'resource_plural__isnull': True}
+                return self
+
             def iterator(self):
-                return iter(instances)
+                selected = instances
+                if self.null_only:
+                    selected = [
+                        instance for instance in instances
+                        if instance.resource_plural is None]
+                return iter(selected)
 
         objects = Objects()
 
@@ -518,17 +533,19 @@ class AddonInstanceMigrationTest(DryccTransactionTestCase):
 
         self.assertEqual(
             [instance.resource_plural for instance in instances],
-            ['generic', 'awsrds', 'valkey'])
+            ['generic', 'awsrds', 'valkey', 'generics'])
         self.assertEqual(objects.query_aliases, [database])
-        for instance in instances:
+        self.assertEqual(objects.filter_kwargs, [{'resource_plural__isnull': True}])
+        for instance in instances[:3]:
             instance.save.assert_called_once_with(
                 update_fields=['resource_plural'], using=database)
+        instances[-1].save.assert_not_called()
         get_migration_scheduler.assert_not_called()
         get_api_scheduler.assert_not_called()
         request.assert_not_called()
 
     @override_settings(MIGRATION_MODULES={})
-    def test_0037_accepts_base_model_writes_and_rollback(self):
+    def test_0037_reverse_is_irreversible_and_reupgrade_preserves_identity(self):
         base_target = ('api', '0036_usageoutbox')
         upgraded_target = ('api', '0037_addoninstance_resource_plural')
         executor = MigrationExecutor(connection)
@@ -536,6 +553,8 @@ class AddonInstanceMigrationTest(DryccTransactionTestCase):
         for migration in executor.loader.graph.nodes:
             if migration not in applied:
                 executor.recorder.record_applied(*migration)
+        # Start with the old application state over the retained expand-only schema.
+        executor.recorder.record_unapplied(*upgraded_target)
 
         def migrate(target):
             migration_executor = MigrationExecutor(connection)
@@ -604,15 +623,38 @@ class AddonInstanceMigrationTest(DryccTransactionTestCase):
             self.assertEqual(
                 scheduler.addonresources.delete.call_args.kwargs['plural'], 'generics')
 
-            migrate(base_target)
+            UpgradedAddon.objects.create(
+                app_id=base_app.pk, name='custom-plural', kind='Generic', plan='micro',
+                resource_plural='generics')
+
+            with self.assertRaises(IrreversibleError):
+                migrate(base_target)
             self.assertTrue(BaseAddon.objects.filter(name='legacy-update').exists())
+            with connection.cursor() as cursor:
+                columns = connection.introspection.get_table_description(
+                    cursor, 'api_addoninstance')
+            self.assertIn('resource_plural', [column.name for column in columns])
+            self.assertEqual(
+                UpgradedAddon.objects.get(name='custom-plural').resource_plural,
+                'generics')
+
+            # An application rollback can record the old migration state while retaining
+            # the expand-only column. Re-upgrade must tolerate that physical schema.
+            MigrationExecutor(connection).recorder.record_unapplied(*upgraded_target)
             upgraded_state = migrate(upgraded_target)
             UpgradedAddon = upgraded_state.apps.get_model('api', 'AddonInstance')
             self.assertEqual(
-                set(UpgradedAddon.objects.filter(
+                UpgradedAddon.objects.get(name='custom-plural').resource_plural,
+                'generics')
+            self.assertEqual(
+                dict(UpgradedAddon.objects.filter(
                     name__in=['legacy-before', 'legacy-update', 'legacy-bulk'],
-                ).values_list('resource_plural', flat=True)),
-                {'generic'})
+                ).values_list('name', 'resource_plural')),
+                {
+                    'legacy-before': 'generic',
+                    'legacy-update': 'generics',
+                    'legacy-bulk': 'generic',
+                })
         finally:
             migrate(upgraded_target)
 

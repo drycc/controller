@@ -8,8 +8,8 @@ if [ "$#" -eq 0 ]; then
 fi
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-repository=${E2E_ADDON_API_REPOSITORY:-$script_dir/fixtures/addon-api-de5415c7.bundle}
-commit=${E2E_ADDON_API_COMMIT:-de5415c7ee18d88e65df3d2f123e24821a8e0ea4}
+repository=${E2E_ADDON_API_REPOSITORY:-$script_dir/fixtures/addon-api-b9285626.bundle}
+commit=${E2E_ADDON_API_COMMIT:-b9285626e16782a11f92d26af5ee7dd0ceb36d2f}
 checkout=$(mktemp -d "${TMPDIR:-/tmp}/drycc-addon-api.XXXXXX")
 trap 'rm -rf "$checkout"' EXIT
 
