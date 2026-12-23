@@ -27,7 +27,7 @@ class AddonInstance(UuidAuditedModel):
     name = models.CharField(max_length=63, validators=[validate_addon_instance_name])
     plan = models.CharField(max_length=128)
     kind = models.CharField(max_length=63)
-    resource_plural = models.CharField(max_length=253, editable=False)
+    resource_plural = models.CharField(max_length=253, editable=False, null=True)
     multiplier = models.PositiveIntegerField(default=1)
     parameters = models.JSONField(default=dict, blank=True)
 
@@ -59,6 +59,8 @@ class AddonInstance(UuidAuditedModel):
             self._validate_user_params(self.parameters, plan)
         else:
             self.resource_plural = old_instance.resource_plural
+            if self.resource_plural is None:
+                self.resource_plural = target_resource["plural"]
             self._validate_user_params(
                 self.parameters, plan, is_update=True,
                 current_params=old_instance.parameters)
@@ -66,11 +68,17 @@ class AddonInstance(UuidAuditedModel):
         super().save(*args, **kwargs)
         self._apply_xr(plan)
 
+    def _get_resource_plural(self):
+        if self.resource_plural is None:
+            addonclass = self._get_addonclass(self.kind.lower())
+            return addonclass["spec"]["targetResource"]["plural"]
+        return self.resource_plural
+
     def delete(self, *args, **kwargs):
         try:
             self.scheduler.addonresources.delete(
                 self.app.id, self.name, kind=self.kind,
-                plural=self.resource_plural, ignore_exception=False)
+                plural=self._get_resource_plural(), ignore_exception=False)
         except KubeHTTPException as error:
             if error.response.status_code != 404:
                 raise
@@ -79,7 +87,7 @@ class AddonInstance(UuidAuditedModel):
     def get_conn(self):
         """Return decoded connection Secret data for this addon instance."""
         response = self.scheduler.addonresources.get(
-            self.app.id, self.name, kind=self.kind, plural=self.resource_plural,
+            self.app.id, self.name, kind=self.kind, plural=self._get_resource_plural(),
             ignore_exception=True)
         if response.status_code == 404:
             raise DryccException(

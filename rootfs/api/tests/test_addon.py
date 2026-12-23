@@ -13,6 +13,9 @@ import requests
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import override_settings
 
 from api import models
 from api.exceptions import custom_exception_handler
@@ -470,8 +473,11 @@ class AddonInstanceMigrationTest(DryccTransactionTestCase):
         ]
 
         class Objects:
+            def __init__(self):
+                self.query_aliases = []
+
             def using(self, alias):
-                self.alias = alias
+                self.query_aliases.append(alias)
                 return self
 
             def all(self):
@@ -480,8 +486,12 @@ class AddonInstanceMigrationTest(DryccTransactionTestCase):
             def iterator(self):
                 return iter(instances)
 
+        objects = Objects()
+
         class HistoricalAddonInstance:
-            objects = Objects()
+            pass
+
+        HistoricalAddonInstance.objects = objects
 
         class Apps:
             @staticmethod
@@ -493,8 +503,9 @@ class AddonInstanceMigrationTest(DryccTransactionTestCase):
             side_effect=lambda name=None, ignore_exception=True: _ok_mock({
                 'spec': {'targetResource': {'plural': name}},
             }))
+        database = 'historical_backfill'
         schema_editor = SimpleNamespace(
-            connection=SimpleNamespace(alias='default'))
+            connection=SimpleNamespace(alias=database))
         with (
             mock.patch.object(
                 migration, 'get_scheduler', create=True,
@@ -508,12 +519,102 @@ class AddonInstanceMigrationTest(DryccTransactionTestCase):
         self.assertEqual(
             [instance.resource_plural for instance in instances],
             ['generic', 'awsrds', 'valkey'])
+        self.assertEqual(objects.query_aliases, [database])
         for instance in instances:
             instance.save.assert_called_once_with(
-                update_fields=['resource_plural'], using='default')
+                update_fields=['resource_plural'], using=database)
         get_migration_scheduler.assert_not_called()
         get_api_scheduler.assert_not_called()
         request.assert_not_called()
+
+    @override_settings(MIGRATION_MODULES={})
+    def test_0037_accepts_base_model_writes_and_rollback(self):
+        base_target = ('api', '0036_usageoutbox')
+        upgraded_target = ('api', '0037_addoninstance_resource_plural')
+        executor = MigrationExecutor(connection)
+        applied = executor.recorder.applied_migrations()
+        for migration in executor.loader.graph.nodes:
+            if migration not in applied:
+                executor.recorder.record_applied(*migration)
+
+        def migrate(target):
+            migration_executor = MigrationExecutor(connection)
+            migration_executor.migrate([target])
+            return migration_executor.loader.project_state([target])
+
+        workspace = models.workspace.Workspace.objects.create(
+            id='addon-migration', email='addon-migration@example.com')
+        app = models.app.App.objects.bulk_create([
+            models.app.App(
+                id='addon-migration-app', uid=20001, workspace=workspace),
+        ])[0]
+        try:
+            base_state = migrate(base_target)
+            base_app = base_state.apps.get_model('api', 'App').objects.get(pk=app.pk)
+            BaseAddon = base_state.apps.get_model('api', 'AddonInstance')
+            BaseAddon.objects.create(
+                app=base_app, name='legacy-before', kind='Generic', plan='micro')
+
+            upgraded_state = migrate(upgraded_target)
+            UpgradedAddon = upgraded_state.apps.get_model('api', 'AddonInstance')
+            with connection.cursor() as cursor:
+                columns = connection.introspection.get_table_description(
+                    cursor, 'api_addoninstance')
+            resource_plural = next(
+                column for column in columns if column.name == 'resource_plural')
+            self.assertTrue(resource_plural.null_ok)
+            self.assertEqual(
+                UpgradedAddon.objects.get(name='legacy-before').resource_plural,
+                'generic')
+
+            BaseAddon.objects.create(
+                app=base_app, name='legacy-update', kind='Generic', plan='micro')
+            BaseAddon.objects.bulk_create([
+                BaseAddon(
+                    app=base_app, name='legacy-delete', kind='Generic', plan='micro'),
+                BaseAddon(
+                    app=base_app, name='legacy-bulk', kind='Generic', plan='micro'),
+            ])
+            self.assertEqual(
+                set(UpgradedAddon.objects.filter(
+                    name__startswith='legacy-',
+                    resource_plural__isnull=True,
+                ).values_list('name', flat=True)),
+                {'legacy-update', 'legacy-delete', 'legacy-bulk'})
+
+            scheduler = _mock_scheduler()
+            with mock.patch('api.models.base.get_scheduler', return_value=scheduler):
+                instance = AddonInstance.objects.get(name='legacy-update')
+                instance.parameters = {'replicas': 2}
+                instance.save()
+            instance.refresh_from_db()
+            self.assertEqual(instance.resource_plural, 'generics')
+            self.assertEqual(
+                scheduler.addonresources.create.call_args.kwargs['plural'], 'generics')
+
+            scheduler = _mock_connection_scheduler()
+            with mock.patch('api.models.base.get_scheduler', return_value=scheduler):
+                instance = AddonInstance.objects.get(name='legacy-delete')
+                self.assertEqual(
+                    instance.get_conn(), {'host': 'localhost', 'port': '6379'})
+                instance.delete()
+            self.assertFalse(AddonInstance.objects.filter(name='legacy-delete').exists())
+            self.assertEqual(
+                scheduler.addonresources.get.call_args.kwargs['plural'], 'generics')
+            self.assertEqual(
+                scheduler.addonresources.delete.call_args.kwargs['plural'], 'generics')
+
+            migrate(base_target)
+            self.assertTrue(BaseAddon.objects.filter(name='legacy-update').exists())
+            upgraded_state = migrate(upgraded_target)
+            UpgradedAddon = upgraded_state.apps.get_model('api', 'AddonInstance')
+            self.assertEqual(
+                set(UpgradedAddon.objects.filter(
+                    name__in=['legacy-before', 'legacy-update', 'legacy-bulk'],
+                ).values_list('resource_plural', flat=True)),
+                {'generic'})
+        finally:
+            migrate(upgraded_target)
 
 
 class AddonInstanceTest(DryccTransactionTestCase):
@@ -600,6 +701,48 @@ class AddonInstanceTest(DryccTransactionTestCase):
         self.assertEqual(
             self.scheduler.addonresources.put.call_args.kwargs['plural'],
             'legacygenerics')
+
+    def test_legacy_null_resource_plural_update_uses_addonclass(self):
+        self._upsert_generic('generic-abc123')
+        AddonInstance.objects.filter(name='generic-abc123').update(resource_plural=None)
+
+        response = self._upsert_generic('generic-abc123', params={'replicas': 3})
+
+        self.assertEqual(response.status_code, 200, response.data)
+        instance = AddonInstance.objects.get(name='generic-abc123')
+        self.assertEqual(instance.resource_plural, 'generics')
+        self.scheduler.addonclasses.get.assert_called_with('generic', ignore_exception=True)
+        self.assertEqual(
+            self.scheduler.addonresources.put.call_args.kwargs['plural'], 'generics')
+
+    def test_legacy_null_resource_plural_get_conn_uses_addonclass(self):
+        self._upsert_generic('generic-abc123')
+        AddonInstance.objects.filter(name='generic-abc123').update(resource_plural=None)
+        scheduler = _mock_connection_scheduler()
+
+        with mock.patch('api.models.base.get_scheduler', return_value=scheduler):
+            instance = AddonInstance.objects.get(name='generic-abc123')
+            data = instance.get_conn()
+
+        self.assertEqual(data, {'host': 'localhost', 'port': '6379'})
+        scheduler.addonclasses.get.assert_called_once_with('generic', ignore_exception=True)
+        scheduler.addonresources.get.assert_called_once_with(
+            self.app_id, 'generic-abc123', kind='Generic', plural='generics',
+            ignore_exception=True)
+
+    def test_legacy_null_resource_plural_delete_uses_addonclass(self):
+        self._upsert_generic('generic-abc123')
+        AddonInstance.objects.filter(name='generic-abc123').update(resource_plural=None)
+
+        with mock.patch('api.models.base.get_scheduler', return_value=self.scheduler):
+            instance = AddonInstance.objects.get(name='generic-abc123')
+            instance.delete()
+
+        self.assertFalse(AddonInstance.objects.filter(name='generic-abc123').exists())
+        self.scheduler.addonclasses.get.assert_called_with('generic', ignore_exception=True)
+        self.scheduler.addonresources.delete.assert_called_once_with(
+            self.app_id, 'generic-abc123', kind='Generic', plural='generics',
+            ignore_exception=False)
 
     def test_create_missing_app(self):
         # an addon under a non-existent app yields 404

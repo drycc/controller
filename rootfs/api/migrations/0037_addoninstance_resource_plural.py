@@ -25,9 +25,4 @@ class Migration(migrations.Migration):
         ),
         migrations.RunPython(
             backfill_resource_plurals, migrations.RunPython.noop),
-        migrations.AlterField(
-            model_name='addoninstance',
-            name='resource_plural',
-            field=models.CharField(editable=False, max_length=253),
-        ),
     ]

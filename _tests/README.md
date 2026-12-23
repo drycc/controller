@@ -84,7 +84,10 @@ REST creation and idempotent upsert, XR identity, complete parameter replacement
 plan defaults and overrides, connection status and Secret decoding, App deletion
 protection, deletion, and deletion when the XR is already absent. The fixture needs
 no runtime provider or cloud service. Set `E2E_ADDON_API_CHART` when the shared API
-chart is not checked out at `../api/charts/api` relative to this repository.
+chart is not checked out at `../api/charts/api` relative to this repository. The extended
+Woodpecker step uses `_tests/with-addon-api.sh` to clone the pinned API commit from the
+checked-in git bundle into a temporary checkout and pass its chart through
+`E2E_ADDON_API_CHART`; it does not use a pre-existing sibling checkout.
 
 The issuer-mode scenarios upgrade the chart with `E2E_ISSUER_MODE=selfSigned`
 and `E2E_ISSUER_MODE=external` respectively. They assert the per-app Issuer and

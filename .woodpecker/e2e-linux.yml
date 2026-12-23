@@ -26,7 +26,7 @@ steps:
   image: bash
   commands:
   - bash _tests/e2e-harness-test.sh
-  - PROFILE=extended _tests/controller-e2e.sh
+  - PROFILE=extended _tests/with-addon-api.sh _tests/controller-e2e.sh
   environment: *e2e-env
   when:
     event:

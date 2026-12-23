@@ -2,6 +2,8 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+export REPO_ROOT="$repo_root"
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 
@@ -80,6 +82,50 @@ fi
 grep -Fqx restarted "$E2E_TMP/restarted"
 EOF
 
+cat > "$workdir/addon-api-provisioning.sh" <<'EOF'
+set -Eeuo pipefail
+mkdir -p "$E2E_TMP"
+expected_commit=de5415c7ee18d88e65df3d2f123e24821a8e0ea4
+expected_repository="$REPO_ROOT/_tests/fixtures/addon-api-de5415c7.bundle"
+unset E2E_ADDON_API_REPOSITORY E2E_ADDON_API_COMMIT E2E_ADDON_API_CHART
+
+cat > "$E2E_TMP/verify.sh" <<'VERIFY'
+set -Eeuo pipefail
+: "${E2E_ADDON_API_CHART:?extended CI did not set E2E_ADDON_API_CHART}"
+[ "$E2E_ADDON_API_CHART" != "$EXPECTED_ADDON_API_REPOSITORY/charts/api" ]
+[ "$E2E_ADDON_API_CHART" != "$REPO_ROOT/../api/charts/api" ]
+[ -f "$E2E_ADDON_API_CHART/Chart.yaml" ]
+[ "$(git -C "$E2E_ADDON_API_CHART/../.." rev-parse HEAD)" = \
+  "$EXPECTED_ADDON_API_COMMIT" ]
+[ "$(git -C "$E2E_ADDON_API_CHART/../.." remote get-url origin)" = \
+  "$EXPECTED_ADDON_API_REPOSITORY" ]
+printf '%s' "$E2E_ADDON_API_CHART" > "$E2E_TMP/provisioned-addon-chart"
+VERIFY
+
+ci_command=$(awk '
+  $0 == "- name: e2e-extended" { extended = 1; next }
+  extended && /^[[:space:]]*- PROFILE=extended / {
+    sub(/^[[:space:]]*- /, "")
+    print
+    exit
+  }
+' "$REPO_ROOT/.woodpecker/e2e-linux.yml")
+case "$ci_command" in
+  *_tests/controller-e2e.sh) ;;
+  *)
+    printf 'extended CI command not found: %s\n' "$ci_command" >&2
+    exit 1
+    ;;
+esac
+prefix=${ci_command%_tests/controller-e2e.sh}
+export EXPECTED_ADDON_API_REPOSITORY="$expected_repository"
+export EXPECTED_ADDON_API_COMMIT="$expected_commit"
+cd "$REPO_ROOT"
+eval "${prefix}bash \"$E2E_TMP/verify.sh\""
+chart=$(cat "$E2E_TMP/provisioned-addon-chart")
+[ ! -e "$chart" ]
+EOF
+
 run_case() {
   local name=$1 expected=$2 status
   if E2E_TMP="$workdir/$name" bash "$workdir/$name.sh" \
@@ -102,6 +148,7 @@ run_case original-status 23 || failures=$((failures + 1))
 run_case best-effort 0 || failures=$((failures + 1))
 run_case cleanup 0 || failures=$((failures + 1))
 run_case restart-port-forward 0 || failures=$((failures + 1))
+run_case addon-api-provisioning 0 || failures=$((failures + 1))
 
 for name in caller-state original-status; do
   if grep -Fq 'FALSE PASS' "$workdir/$name.out"; then

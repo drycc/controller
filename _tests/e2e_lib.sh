@@ -203,7 +203,7 @@ install_addon_fixtures() {
   if [ ! -f "$api_chart/Chart.yaml" ]; then
     fail "shared Addon API chart not found: $api_chart"
   fi
-  log "install shared Addon API and Generic fixture"
+  log "install shared Addon API from $api_chart and Generic fixture"
   helm template drycc-addons-api "$api_chart" | kubectl apply -f -
   kubectl wait --for=condition=Established \
     crd/addonclasses.addons.drycc.cc --timeout=120s
