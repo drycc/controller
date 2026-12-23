@@ -52,7 +52,7 @@ def operation_kwargs(class_name, method_name):
     if class_name in {'Deployment', 'Job', 'Pod', 'ReplicationController'}:
         kwargs.update(app_type='web', image='example')
     kwargs.update({
-        'AddonResource': {'kind': 'Addon', 'manifest': {}},
+        'AddonResource': {'kind': 'Addon', 'plural': 'addons', 'manifest': {}},
         'Certificate': {'hosts': ['example.com'], 'version': '1'},
         'Daemonset': {'manifest': {}},
         'Deployment': {'deploy_batches': 1, 'manifest': {}},

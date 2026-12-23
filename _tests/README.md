@@ -36,9 +36,9 @@ _tests/controller-e2e.sh --list | grep -qx install
 
 - `core` (default): install, auth, app lifecycle, deploy/scale, admission,
   archive, resource quota, and the legacy upgrade Job migration. This is the PR gate.
-- `extended`: adds networking, issuer-mode networking, NFS and OSS/CSI volumes,
-  usage outbox, reconciliation, replica synchronization, and orphan Namespace
-  cleanup. Runs on main, tags, and nightly.
+- `extended`: adds Addon contract lifecycle, networking, issuer-mode networking,
+  NFS and OSS/CSI volumes, usage outbox, reconciliation, replica synchronization,
+  and orphan Namespace cleanup. Runs on main, tags, and nightly.
 
 ## Make targets
 
@@ -74,9 +74,17 @@ same agent as `build-linux`/`chart`.
 Core: `install`, `auth`, `app-lifecycle`, `deploy-scale`, `admission`,
 `archive`, `resource-quota`, `upgrade-job`.
 
-Extended: `networking`, `networking-selfsigned`, `networking-external`,
+Extended: `addons`, `networking`, `networking-selfsigned`, `networking-external`,
 `volumes-nfs`, `volumes-oss`, `usage-outbox`, `reconcile`, `sync-replicas`,
 `namespace-cleanup`.
+
+The `addons` scenario installs the shared API chart's AddonClass CRD and a local
+Generic CRD/AddonClass whose explicit plural is `generics`, not `generic`. It exercises
+REST creation and idempotent upsert, XR identity, complete parameter replacement,
+plan defaults and overrides, connection status and Secret decoding, App deletion
+protection, deletion, and deletion when the XR is already absent. The fixture needs
+no runtime provider or cloud service. Set `E2E_ADDON_API_CHART` when the shared API
+chart is not checked out at `../api/charts/api` relative to this repository.
 
 The issuer-mode scenarios upgrade the chart with `E2E_ISSUER_MODE=selfSigned`
 and `E2E_ISSUER_MODE=external` respectively. They assert the per-app Issuer and
@@ -122,6 +130,7 @@ environment and need no additional variables.
 | `E2E_KEEP` | `0` | Keep the cluster and artifacts |
 | `E2E_INITIAL_CHART` | current chart | Initial chart, such as a released non-hook Job chart |
 | `E2E_UPGRADE_CHART` | current chart | Target chart for the `upgrade-job` scenario |
+| `E2E_ADDON_API_CHART` | `../api/charts/api` | Shared Addon API chart used by the `addons` scenario |
 | `E2E_HELM_TIMEOUT` | `600s` | Helm install/upgrade/rollback wait timeout |
 | `E2E_ISSUER_MODE` | `acme` | Per-app issuer mode for issuer-mode scenarios |
 | `DEV_REGISTRY` | set by Woodpecker secret (no default) | Registry for the built image |
@@ -157,4 +166,4 @@ environment and need no additional variables.
 On failure the script prints the `drycc` Pods, events, webhook configuration,
 and the artifact directory. `E2E_KEEP=1` preserves everything for debugging.
 
-The extended profile includes 17 scenarios, including both OSS backends on release tags.
+The extended profile includes 18 scenarios, including both OSS backends on release tags.

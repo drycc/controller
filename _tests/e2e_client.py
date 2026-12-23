@@ -88,6 +88,17 @@ def kubectl_json_if_exists(kind, name, namespace):
     return json.loads(output) if output else None
 
 
+def apply_manifest(manifest):
+    with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False) as manifest_file:
+        json.dump(manifest, manifest_file)
+        path = manifest_file.name
+    try:
+        run_kubectl("apply", "-f", path)
+    finally:
+        os.unlink(path)
+
+
 class raises:
     def __init__(self, exception_type):
         self.exception_type = exception_type
@@ -757,6 +768,105 @@ def set_quarter_cron_suspended(suspended):
     run_kubectl(
         "-n", "drycc", "patch", "cronjob", "drycc-controller-cronjob-quarter",
         "--type=merge", "-p", json.dumps({"spec": {"suspend": suspended}}))
+
+
+@scenario("addons")
+def addons():
+    api = Api(env("DRYCC_API_URL"), env("DRYCC_TOKEN"))
+    app = "e2e-addons"
+    addon = "generic-abc123"
+    workspace = workspace_name(app)
+    addon_path = f"/v2/apps/{app}/addons/{addon}"
+    ensure_workspace(api, workspace)
+    try:
+        api.delete(addon_path)
+    except ApiError as error:
+        if error.status != 404:
+            raise
+    delete_if_exists(api, app)
+    create_app(api, app, workspace)
+    try:
+        addon_class = api.get("/v2/addon-classes/generic")
+        assert addon_class["kind"] == "Generic"
+        parameters = {
+            "image": {"repository": "example.test/generic", "tag": "v1"},
+            "replicas": 2,
+        }
+        payload = {"kind": "Generic", "plan": "micro", "parameters": parameters}
+        status, created = api.request("PUT", addon_path, payload)
+        assert status == 201, created
+        assert created["kind"] == "Generic"
+        assert "resource_plural" not in created
+        xr = kubectl_json("generics", addon, app)
+        assert xr["apiVersion"] == "addons.drycc.cc/v1"
+        assert xr["kind"] == "Generic"
+        assert xr["metadata"]["name"] == addon
+        assert xr["metadata"]["namespace"] == app
+        assert xr["spec"]["parameters"] == parameters
+        assert xr["spec"]["defaults"] == {
+            "imagePullPolicy": "IfNotPresent", "replicas": 1,
+        }
+        assert xr["spec"]["overrides"] == {
+            "service": {"enabled": True, "type": "ClusterIP"},
+        }
+
+        status, repeated = api.request("PUT", addon_path, payload)
+        assert status == 200, repeated
+        repeated_xr = kubectl_json("generics", addon, app)
+        assert repeated_xr["metadata"]["uid"] == xr["metadata"]["uid"]
+        assert api.get(f"/v2/apps/{app}/addons")["count"] == 1
+
+        updated_parameters = {
+            "image": {"repository": "example.test/generic", "tag": "v2"},
+        }
+        payload["parameters"] = updated_parameters
+        status, updated = api.request("PUT", addon_path, payload)
+        assert status == 200, updated
+        xr = kubectl_json("generics", addon, app)
+        assert xr["spec"]["parameters"] == updated_parameters
+        assert "replicas" not in xr["spec"]["parameters"]
+        assert xr["spec"]["defaults"]["replicas"] == 1
+        assert xr["spec"]["overrides"]["service"]["type"] == "ClusterIP"
+
+        connection_secret = f"{addon}-connection"
+        apply_manifest({
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": {"name": connection_secret, "namespace": app},
+            "stringData": {"host": "generic.example.test", "port": "6379"},
+        })
+        run_kubectl(
+            "patch", "generics", addon, "-n", app,
+            "--subresource=status", "--type=merge", "-p", json.dumps({
+                "status": {"connectionSecretName": connection_secret},
+            }))
+        xr = kubectl_json("generics", addon, app)
+        assert xr["status"]["connectionSecretName"] == connection_secret
+        assert api.get(f"{addon_path}/connection") == {
+            "host": "generic.example.test", "port": "6379",
+        }
+
+        with raises(ApiError) as error:
+            api.delete(f"/v2/apps/{app}")
+        assert error.value.status == 400
+        status, _ = api.request("DELETE", addon_path)
+        assert status == 204
+        assert_resource_absent("generics", addon, app)
+        assert api.get(f"/v2/apps/{app}/addons")["count"] == 0
+
+        status, recreated = api.request("PUT", addon_path, payload)
+        assert status == 201, recreated
+        run_kubectl("delete", "generics", addon, "-n", app)
+        status, _ = api.request("DELETE", addon_path)
+        assert status == 204
+        assert api.get(f"/v2/apps/{app}/addons")["count"] == 0
+    finally:
+        try:
+            api.delete(addon_path)
+        except ApiError as error:
+            if error.status != 404:
+                raise
+        delete_if_exists(api, app)
 
 
 @scenario("usage-outbox")

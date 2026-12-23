@@ -5,7 +5,7 @@ from rest_framework.exceptions import ValidationError
 
 from api.validators import validate_reserved_names
 from api.exceptions import DryccException
-from scheduler import KubeHTTPException, KubeException
+from scheduler import KubeHTTPException
 from scheduler.datautils import jsonpath
 from .base import UuidAuditedModel
 
@@ -27,6 +27,7 @@ class AddonInstance(UuidAuditedModel):
     name = models.CharField(max_length=63, validators=[validate_addon_instance_name])
     plan = models.CharField(max_length=128)
     kind = models.CharField(max_length=63)
+    resource_plural = models.CharField(max_length=253, editable=False)
     multiplier = models.PositiveIntegerField(default=1)
     parameters = models.JSONField(default=dict, blank=True)
 
@@ -51,10 +52,13 @@ class AddonInstance(UuidAuditedModel):
         if not plan:
             raise DryccException(f"Plan '{self.plan}' not found in {addon_name}")
 
-        self.kind = addonclass["spec"]["targetResource"]["kind"]
+        target_resource = addonclass["spec"]["targetResource"]
+        self.kind = target_resource["kind"]
         if creating:
+            self.resource_plural = target_resource["plural"]
             self._validate_user_params(self.parameters, plan)
         else:
+            self.resource_plural = old_instance.resource_plural
             self._validate_user_params(
                 self.parameters, plan, is_update=True,
                 current_params=old_instance.parameters)
@@ -65,15 +69,18 @@ class AddonInstance(UuidAuditedModel):
     def delete(self, *args, **kwargs):
         try:
             self.scheduler.addonresources.delete(
-                self.app.id, self.name, kind=self.kind, ignore_exception=True)
-        except KubeException:
-            pass
+                self.app.id, self.name, kind=self.kind,
+                plural=self.resource_plural, ignore_exception=False)
+        except KubeHTTPException as error:
+            if error.response.status_code != 404:
+                raise
         return super().delete(*args, **kwargs)
 
     def get_conn(self):
         """Return decoded connection Secret data for this addon instance."""
         response = self.scheduler.addonresources.get(
-            self.app.id, self.name, kind=self.kind, ignore_exception=True)
+            self.app.id, self.name, kind=self.kind, plural=self.resource_plural,
+            ignore_exception=True)
         if response.status_code == 404:
             raise DryccException(
                 f"Addon '{self.name}' resource not found in namespace '{self.app.id}'")
@@ -90,7 +97,8 @@ class AddonInstance(UuidAuditedModel):
 
     def _apply_xr(self, plan):
         response = self.scheduler.addonresources.get(
-            self.app.id, self.name, kind=self.kind, ignore_exception=True)
+            self.app.id, self.name, kind=self.kind, plural=self.resource_plural,
+            ignore_exception=True)
         if response.status_code == 404:
             xr = {
                 "apiVersion": "addons.drycc.cc/v1",
@@ -111,15 +119,15 @@ class AddonInstance(UuidAuditedModel):
             }
             self.scheduler.addonresources.create(
                 self.app.id, self.name, manifest=xr, kind=self.kind,
-                ignore_exception=False)
+                plural=self.resource_plural, ignore_exception=False)
         else:
             xr = response.json()
-            xr["spec"]["parameters"].update(self.parameters)
+            xr["spec"]["parameters"] = self.parameters
             xr["spec"]["defaults"] = plan.get("defaults", {})
             xr["spec"]["overrides"] = plan.get("overrides", {})
             self.scheduler.addonresources.put(
                 self.app.id, self.name, manifest=xr, kind=self.kind,
-                ignore_exception=False)
+                plural=self.resource_plural, ignore_exception=False)
 
     @staticmethod
     def _find_plan(addonclass, plan_name):

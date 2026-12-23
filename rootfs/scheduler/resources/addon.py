@@ -29,9 +29,11 @@ class AddonResource(Resource):
 
     def get(self, namespace, name=None, ignore_exception=True, **kwargs):
         kind = kwargs.pop("kind", None)
-        if kind is None:
+        plural = kwargs.pop("plural", None)
+        if not kind:
             raise KubeException("kind is required for AddonResource operations")
-        plural = kind.lower()
+        if not plural:
+            raise KubeException("plural is required for AddonResource operations")
         if name is not None:
             url = self.api("/namespaces/{}/{}/{}", namespace, plural, name)
             message = 'get {} {}'.format(kind, name)
@@ -45,10 +47,12 @@ class AddonResource(Resource):
 
     def create(self, namespace, name, ignore_exception=True, **kwargs):
         kind = kwargs.pop("kind", None)
-        if kind is None:
+        plural = kwargs.pop("plural", None)
+        if not kind:
             raise KubeException("kind is required for AddonResource operations")
+        if not plural:
+            raise KubeException("plural is required for AddonResource operations")
         manifest = kwargs["manifest"]
-        plural = kind.lower()
         url = self.api("/namespaces/{}/{}", namespace, plural)
         response = self.http_post(url, json=manifest)
         if not ignore_exception and self.unhealthy(response.status_code):
@@ -59,10 +63,12 @@ class AddonResource(Resource):
 
     def put(self, namespace, name, ignore_exception=True, **kwargs):
         kind = kwargs.pop("kind", None)
-        if kind is None:
+        plural = kwargs.pop("plural", None)
+        if not kind:
             raise KubeException("kind is required for AddonResource operations")
+        if not plural:
+            raise KubeException("plural is required for AddonResource operations")
         manifest = kwargs["manifest"]
-        plural = kind.lower()
         url = self.api("/namespaces/{}/{}/{}", namespace, plural, name)
         response = self.http_put(url, json=manifest)
         if not ignore_exception and self.unhealthy(response.status_code):
@@ -72,9 +78,11 @@ class AddonResource(Resource):
 
     def delete(self, namespace, name, ignore_exception=True, **kwargs):
         kind = kwargs.pop("kind", None)
-        if kind is None:
+        plural = kwargs.pop("plural", None)
+        if not kind:
             raise KubeException("kind is required for AddonResource operations")
-        plural = kind.lower()
+        if not plural:
+            raise KubeException("plural is required for AddonResource operations")
         url = self.api("/namespaces/{}/{}/{}", namespace, plural, name)
         response = self.http_delete(url)
         if not ignore_exception and self.unhealthy(response.status_code):

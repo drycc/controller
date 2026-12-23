@@ -198,6 +198,84 @@ install_cert_manager_crds() {
     crd/certificates.cert-manager.io --timeout=120s
 }
 
+install_addon_fixtures() {
+  local api_chart=${E2E_ADDON_API_CHART:-$REPO_ROOT/../api/charts/api}
+  if [ ! -f "$api_chart/Chart.yaml" ]; then
+    fail "shared Addon API chart not found: $api_chart"
+  fi
+  log "install shared Addon API and Generic fixture"
+  helm template drycc-addons-api "$api_chart" | kubectl apply -f -
+  kubectl wait --for=condition=Established \
+    crd/addonclasses.addons.drycc.cc --timeout=120s
+  kubectl apply -f - <<'EOF'
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: generics.addons.drycc.cc
+spec:
+  group: addons.drycc.cc
+  scope: Namespaced
+  names:
+    plural: generics
+    singular: generic
+    kind: Generic
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                defaults:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                parameters:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                overrides:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+            status:
+              type: object
+              properties:
+                connectionSecretName:
+                  type: string
+      subresources:
+        status: {}
+---
+apiVersion: addons.drycc.cc/v1
+kind: AddonClass
+metadata:
+  name: generic
+spec:
+  description: Generic Controller contract fixture
+  storageModel: custom
+  visiblePaths: [name, description, allowCreate, allowUpdate]
+  targetResource:
+    apiVersion: addons.drycc.cc/v1
+    kind: Generic
+    plural: generics
+  plans:
+    - name: micro
+      description: Explicit plural contract fixture
+      defaults:
+        imagePullPolicy: IfNotPresent
+        replicas: 1
+      overrides:
+        service:
+          enabled: true
+          type: ClusterIP
+      allowCreate: [image.repository, image.tag, replicas]
+      allowUpdate: [image.tag, replicas]
+EOF
+  kubectl wait --for=condition=Established \
+    crd/generics.addons.drycc.cc --timeout=120s
+}
+
 install_deps() {
   log "install PostgreSQL and Valkey fixtures"
   kubectl create namespace drycc --dry-run=client -o yaml | kubectl apply -f -

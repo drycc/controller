@@ -5,6 +5,8 @@ Unit tests for addon management.
 Run the tests with "./manage.py test api"
 """
 import copy
+import importlib
+from types import SimpleNamespace
 from unittest import mock
 
 import requests
@@ -26,7 +28,9 @@ ADDONCLASS_DATA = {
         'description': 'Valkey in-memory data store',
         'storageModel': 'bundle',
         'visiblePaths': ['name', 'description', 'allowCreate', 'allowUpdate'],
-        'targetResource': {'kind': 'Valkey'},
+        'targetResource': {
+            'apiVersion': 'addons.drycc.cc/v1', 'kind': 'Valkey', 'plural': 'valkeys',
+        },
         'plans': [
             {
                 'name': 'micro',
@@ -75,7 +79,9 @@ GENERIC_ADDONCLASS_DATA = {
         'storageModel': 'custom',
         'multiplierFrom': 'replicas',
         'visiblePaths': ['name', 'description', 'allowCreate', 'allowUpdate'],
-        'targetResource': {'kind': 'Generic'},
+        'targetResource': {
+            'apiVersion': 'addons.drycc.cc/v1', 'kind': 'Generic', 'plural': 'generics',
+        },
         'plans': [
             {
                 'name': 'micro',
@@ -453,6 +459,63 @@ class AddonClassTest(DryccTransactionTestCase):
         self.assertEqual(jsonpath(data, 'a.b.z', action='del', default='gone'), 'gone')
 
 
+class AddonInstanceMigrationTest(DryccTransactionTestCase):
+
+    def test_backfill_uses_legacy_kind_plural_offline(self):
+        migration = importlib.import_module(
+            'api.migrations.0037_addoninstance_resource_plural')
+        instances = [
+            SimpleNamespace(kind=kind, resource_plural=None, save=mock.Mock())
+            for kind in ('Generic', 'AWSRDS', 'Valkey')
+        ]
+
+        class Objects:
+            def using(self, alias):
+                self.alias = alias
+                return self
+
+            def all(self):
+                return self
+
+            def iterator(self):
+                return iter(instances)
+
+        class HistoricalAddonInstance:
+            objects = Objects()
+
+        class Apps:
+            @staticmethod
+            def get_model(app_label, model_name):
+                return HistoricalAddonInstance
+
+        scheduler = _mock_scheduler()
+        scheduler.addonclasses.get = mock.Mock(
+            side_effect=lambda name=None, ignore_exception=True: _ok_mock({
+                'spec': {'targetResource': {'plural': name}},
+            }))
+        schema_editor = SimpleNamespace(
+            connection=SimpleNamespace(alias='default'))
+        with (
+            mock.patch.object(
+                migration, 'get_scheduler', create=True,
+                return_value=scheduler) as get_migration_scheduler,
+            mock.patch(
+                'api.utils.get_scheduler', return_value=scheduler) as get_api_scheduler,
+            mock.patch('requests.sessions.Session.request') as request,
+        ):
+            migration.backfill_resource_plurals(Apps(), schema_editor)
+
+        self.assertEqual(
+            [instance.resource_plural for instance in instances],
+            ['generic', 'awsrds', 'valkey'])
+        for instance in instances:
+            instance.save.assert_called_once_with(
+                update_fields=['resource_plural'], using='default')
+        get_migration_scheduler.assert_not_called()
+        get_api_scheduler.assert_not_called()
+        request.assert_not_called()
+
+
 class AddonInstanceTest(DryccTransactionTestCase):
     fixtures = ['tests.json']
 
@@ -462,7 +525,7 @@ class AddonInstanceTest(DryccTransactionTestCase):
         self.client.credentials(HTTP_AUTHORIZATION='Token ' + self.token)
         self.workspace_id = self._ensure_workspace_admin(
             self._default_workspace_id())
-        self._patch()
+        self.scheduler = self._patch()
         self.app_id = self.create_app()
 
     def tearDown(self):
@@ -479,6 +542,7 @@ class AddonInstanceTest(DryccTransactionTestCase):
             patcher = mock.patch(target, return_value=s)
             patcher.start()
             self.addCleanup(patcher.stop)
+        return s
 
     def _upsert(self, name, params=None):
         data = {
@@ -507,6 +571,35 @@ class AddonInstanceTest(DryccTransactionTestCase):
         instance = AddonInstance.objects.get(name='valkey-abc123')
         self.assertEqual(instance.kind, 'Valkey')
         self.assertEqual(instance.app.id, self.app_id)
+
+    def test_create_uses_target_resource_plural(self):
+        response = self._upsert_generic('generic-abc123')
+
+        self.assertEqual(response.status_code, 201, response.data)
+        instance = AddonInstance.objects.get(name='generic-abc123')
+        self.assertEqual(instance.resource_plural, 'generics')
+        self.assertEqual(
+            self.scheduler.addonresources.create.call_args.kwargs['plural'],
+            'generics')
+        self.assertNotIn('resource_plural', response.data)
+
+    def test_existing_instance_keeps_resource_plural(self):
+        self._upsert_generic('generic-abc123')
+        AddonInstance.objects.filter(name='generic-abc123').update(
+            resource_plural='legacygenerics')
+        changed_class = copy.deepcopy(GENERIC_ADDONCLASS_DATA)
+        changed_class['spec']['targetResource']['plural'] = 'changedgenerics'
+        self.scheduler.addonclasses.get = mock.Mock(
+            return_value=_ok_mock(changed_class))
+
+        response = self._upsert_generic('generic-abc123', params={'replicas': 3})
+
+        self.assertEqual(response.status_code, 200, response.data)
+        instance = AddonInstance.objects.get(name='generic-abc123')
+        self.assertEqual(instance.resource_plural, 'legacygenerics')
+        self.assertEqual(
+            self.scheduler.addonresources.put.call_args.kwargs['plural'],
+            'legacygenerics')
 
     def test_create_missing_app(self):
         # an addon under a non-existent app yields 404
@@ -568,6 +661,22 @@ class AddonInstanceTest(DryccTransactionTestCase):
             format='json')
         self.assertEqual(response.status_code, 200, response.data)
 
+    def test_update_replaces_removed_parameters(self):
+        self._upsert_generic('generic-abc123', params={
+            'image': {'repository': 'example.test/generic', 'tag': 'v1'},
+            'replicas': 2,
+        })
+        parameters = {'image': {'repository': 'example.test/generic', 'tag': 'v2'}}
+
+        response = self._upsert_generic('generic-abc123', params=parameters)
+
+        self.assertEqual(response.status_code, 200, response.data)
+        manifest = self.scheduler.addonresources.put.call_args.kwargs['manifest']
+        self.assertEqual(manifest['spec']['parameters'], parameters)
+        plan = GENERIC_ADDONCLASS_DATA['spec']['plans'][0]
+        self.assertEqual(manifest['spec']['defaults'], plan['defaults'])
+        self.assertEqual(manifest['spec']['overrides'], plan['overrides'])
+
     def test_update_disallowed_field(self):
         self._upsert('valkey-abc123')
         response = self.client.put(
@@ -598,6 +707,31 @@ class AddonInstanceTest(DryccTransactionTestCase):
         self.assertEqual(response.status_code, 204, response.data)
         self.assertFalse(
             AddonInstance.objects.filter(name='valkey-abc123').exists())
+
+    def test_delete_preserves_record_when_kubernetes_delete_fails(self):
+        self._upsert('valkey-abc123')
+        self.scheduler.addonresources.delete = mock.Mock(
+            side_effect=_kube_http_error(500))
+
+        response = self.client.delete(
+            '/v2/apps/{}/addons/valkey-abc123/'.format(self.app_id))
+
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertTrue(AddonInstance.objects.filter(name='valkey-abc123').exists())
+
+    def test_delete_accepts_missing_xr(self):
+        self._upsert('valkey-abc123')
+        self.scheduler.addonresources.delete = mock.Mock(
+            side_effect=_kube_http_error(404))
+
+        response = self.client.delete(
+            '/v2/apps/{}/addons/valkey-abc123/'.format(self.app_id))
+
+        self.assertEqual(response.status_code, 204, response.data)
+        self.assertFalse(AddonInstance.objects.filter(name='valkey-abc123').exists())
+        self.scheduler.addonresources.delete.assert_called_once_with(
+            self.app_id, 'valkey-abc123', kind='Valkey', plural='valkeys',
+            ignore_exception=False)
 
     def test_destroy_addon_instance_archived_app(self):
         self._upsert('valkey-abc123')

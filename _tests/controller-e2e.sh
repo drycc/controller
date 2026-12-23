@@ -43,7 +43,7 @@ if ! command -v docker > /dev/null 2>&1 && command -v podman > /dev/null 2>&1; t
 fi
 
 CORE_SCENARIOS=(install auth app-lifecycle deploy-scale admission archive resource-quota upgrade-job)
-EXTENDED_SCENARIOS=(networking networking-selfsigned networking-external volumes-nfs volumes-oss usage-outbox reconcile sync-replicas namespace-cleanup)
+EXTENDED_SCENARIOS=(addons networking networking-selfsigned networking-external volumes-nfs volumes-oss usage-outbox reconcile sync-replicas namespace-cleanup)
 
 scenario_install() {
   kubectl -n drycc rollout status deployment/drycc-controller-api --timeout=300s
@@ -178,6 +178,10 @@ scenario_upgrade_job() {
     fail "successful rollback hook Job was not cleaned up"
   fi
   restart_port_forward
+}
+scenario_addons() {
+  install_addon_fixtures
+  python3 "$SCRIPT_DIR/e2e_client.py" addons
 }
 scenario_networking() {
   python3 "$SCRIPT_DIR/e2e_client.py" networking
