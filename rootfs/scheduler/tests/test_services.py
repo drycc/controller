@@ -20,12 +20,12 @@ class ServicesTest(TestCase):
             settings.SCHEDULER_URL,
             metadata={
                 'labels': {
-                    'drycc.cc/app': 'test-app',
-                    'drycc.cc/workspace': 'test-workspace',
+                    'drycc.dev/app': 'test-app',
+                    'drycc.dev/workspace': 'test-workspace',
                 },
                 'annotations': {
                     'app.kubernetes.io/managed-by': 'drycc',
-                    'drycc.cc/workspace': 'test-workspace',
+                    'drycc.dev/workspace': 'test-workspace',
                 }
             }
         )
@@ -40,12 +40,12 @@ class ServicesTest(TestCase):
         self.assertEqual(response.status_code, 201, data)
         self.assertEqual(data['metadata']['labels']['app'], self.namespace)
         self.assertEqual(data['metadata']['labels']['heritage'], 'drycc')
-        self.assertEqual(data['metadata']['labels']['drycc.cc/app'], 'test-app')
-        self.assertEqual(data['metadata']['labels']['drycc.cc/workspace'], 'test-workspace')
+        self.assertEqual(data['metadata']['labels']['drycc.dev/app'], 'test-app')
+        self.assertEqual(data['metadata']['labels']['drycc.dev/workspace'], 'test-workspace')
         self.assertEqual(
             data['metadata']['annotations']['app.kubernetes.io/managed-by'], 'drycc')
         self.assertEqual(
-            data['metadata']['annotations']['drycc.cc/workspace'], 'test-workspace')
+            data['metadata']['annotations']['drycc.dev/workspace'], 'test-workspace')
 
     def create(self, port=5000, protocol="TCP", target_port=5000):
         """

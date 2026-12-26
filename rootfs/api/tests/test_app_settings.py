@@ -226,7 +226,7 @@ class TestAppSettings(DryccTransactionTestCase):
                 'metadata': {
                     'labels': {'example.com/owner': 'platform'},
                     'annotations': {
-                        'drycc.cc/archive': archive,
+                        'drycc.dev/archive': archive,
                         'example.com/owner': 'platform',
                     },
                 },
@@ -236,7 +236,7 @@ class TestAppSettings(DryccTransactionTestCase):
         )
         before = app.scheduler.hpa.get(app_id, name).json()
         self.assertEqual(
-            before['metadata']['annotations'].get('drycc.cc/archive'), archive)
+            before['metadata']['annotations'].get('drycc.dev/archive'), archive)
 
         app.sync_autoscale()
 
@@ -250,7 +250,7 @@ class TestAppSettings(DryccTransactionTestCase):
         self.assertEqual(
             hpa['metadata']['labels'].get('example.com/owner'), 'platform')
         self.assertEqual(
-            hpa['metadata']['annotations'].get('drycc.cc/archive'), archive, hpa)
+            hpa['metadata']['annotations'].get('drycc.dev/archive'), archive, hpa)
         self.assertEqual(
             hpa['metadata']['annotations'].get('example.com/owner'), 'platform')
 

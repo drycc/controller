@@ -117,7 +117,7 @@ class AppArchiveReconcileRaceTest(DryccTransactionTestCase):
 
         deployment = scheduler.deployment.get(app.id, f'{app.id}-web').json()
         self.assertEqual(deployment['spec']['replicas'], 0)
-        restore = json.loads(deployment['metadata']['annotations']['drycc.cc/archive'])
+        restore = json.loads(deployment['metadata']['annotations']['drycc.dev/archive'])
         self.assertEqual(restore, {'spec': {'replicas': 1}})
 
     def test_archive_cannot_race_missing_hpa_repair(self, mock_requests):
@@ -152,5 +152,5 @@ class AppArchiveReconcileRaceTest(DryccTransactionTestCase):
         self.assertEqual(
             hpa['spec'].get('behavior', {}).get('scaleUp', {}).get('selectPolicy'),
             'Disabled')
-        restore = json.loads(hpa['metadata']['annotations']['drycc.cc/archive'])
+        restore = json.loads(hpa['metadata']['annotations']['drycc.dev/archive'])
         self.assertEqual(restore, {'spec': {'behavior': {'scaleUp': None}}})

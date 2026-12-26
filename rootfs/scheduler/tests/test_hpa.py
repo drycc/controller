@@ -179,7 +179,7 @@ class HorizontalPodAutoscalersTest(TestCase):
             manifest={
                 'metadata': {
                     'labels': {'example.com/owner': 'platform'},
-                    'annotations': {'drycc.cc/archive': archive},
+                    'annotations': {'drycc.dev/archive': archive},
                 },
                 'spec': {'behavior': behavior},
             },
@@ -204,7 +204,7 @@ class HorizontalPodAutoscalersTest(TestCase):
         self.assertEqual(
             hpa['metadata']['labels'].get('example.com/owner'), 'platform')
         self.assertEqual(
-            hpa['metadata']['annotations'].get('drycc.cc/archive'), archive)
+            hpa['metadata']['annotations'].get('drycc.dev/archive'), archive)
 
     def test_delete_failure(self):
         # test failure

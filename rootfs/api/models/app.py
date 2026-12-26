@@ -213,7 +213,7 @@ class LifecycleMixin(AppBaseMixin):
         self._create_network_policy()
 
     def _patch_namespace_workspace(self, workspace_id):
-        metadata = {'drycc.cc/workspace': workspace_id}
+        metadata = {'drycc.dev/workspace': workspace_id}
         try:
             self.scheduler.ns.patch(self.id, manifest={
                 'metadata': {'labels': metadata, 'annotations': metadata},
@@ -1706,7 +1706,7 @@ class App(
     """
 
     RESOURCE_QUOTA_NAME = 'drycc-app'
-    APP_LABEL = 'drycc.cc/app'
+    APP_LABEL = 'drycc.dev/app'
 
     id = models.SlugField(max_length=63, unique=True, null=True, validators=[validate_app_id])
     uid = models.PositiveIntegerField(unique=True, editable=False)

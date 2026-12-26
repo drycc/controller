@@ -80,11 +80,11 @@ class AuditedModel(models.Model):
         labels = {}
         if hasattr(self, 'app') or isinstance(self, App):
             app = getattr(self, 'app', self)
-            labels["drycc.cc/app"] = app.id
-            labels["drycc.cc/workspace"] = app.workspace.id
+            labels["drycc.dev/app"] = app.id
+            labels["drycc.dev/workspace"] = app.workspace.id
         elif hasattr(self, 'workspace') or isinstance(self, Workspace):
             workspace = getattr(self, 'workspace', self)
-            labels["drycc.cc/workspace"] = workspace.id
+            labels["drycc.dev/workspace"] = workspace.id
         return get_scheduler(metadata={"labels": labels, "annotations": dict(labels)})
 
 

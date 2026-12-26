@@ -3,7 +3,7 @@ import json
 from scheduler.exceptions import KubeException
 
 
-ARCHIVE_ANNOTATION = 'drycc.cc/archive'
+ARCHIVE_ANNOTATION = 'drycc.dev/archive'
 
 
 class NamespaceArchiver(object):

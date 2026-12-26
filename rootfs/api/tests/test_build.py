@@ -516,7 +516,7 @@ class BuildTest(DryccTransactionTestCase):
 
         # post an image as a build using registry hostname
         url = f"/v2/apps/{app_id}/build"
-        image = 'registry.drycc.cc:5000/autotest/example'
+        image = 'registry.drycc.dev:5000/autotest/example'
         body = {'image': image, 'stack': 'container'}
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 201, response.data)
@@ -527,7 +527,7 @@ class BuildTest(DryccTransactionTestCase):
 
         # post an image as a build using registry hostname + port
         url = f"/v2/apps/{app_id}/build"
-        image = 'registry.drycc.cc:5000/autotest/example'
+        image = 'registry.drycc.dev:5000/autotest/example'
         body = {'image': image, 'stack': 'container'}
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 201, response.data)

@@ -75,7 +75,7 @@ to create it. Existing valid Releases without a Build keep their current skip be
 ## HPA ownership and archive
 
 Periodic HPA repair uses the existing HPA manifest to patch only Controller-owned
-fields. It must preserve `spec.behavior`, `drycc.cc/archive` and other unmanaged fields.
+fields. It must preserve `spec.behavior`, `drycc.dev/archive` and other unmanaged fields.
 `sync_autoscale()` re-reads `archived` before any HPA operation. Stale archived App
 instances must not run infrastructure, networking, Deployment or HPA writes.
 

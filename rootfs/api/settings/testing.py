@@ -51,7 +51,7 @@ CACHES = {
 }
 
 # Email
-EMAIL_HOST = "admin@drycc.cc"
+EMAIL_HOST = "admin@drycc.dev"
 
 # How long k8s waits for a pod to finish work after a SIGTERM before sending SIGKILL
 KUBERNETES_POD_TERMINATION_GRACE_PERIOD_SECONDS = int(
@@ -78,7 +78,7 @@ DRYCC_VOLUME_CLAIM_TEMPLATE = """
 {
   "metadata": {
     "annotations": {
-      "billing.drycc.cc/type": "usage"
+      "billing.drycc.dev/type": "usage"
     }
   },
   "spec": {
@@ -98,7 +98,7 @@ DRYCC_VOLUME_CLAIM_TEMPLATE = """
 {
   "metadata": {
     "annotations": {
-      "billing.drycc.cc/type": "basic"
+      "billing.drycc.dev/type": "basic"
     }
   },
   "spec": {
@@ -144,7 +144,7 @@ DRYCC_VOLUME_TEMPLATE = """
       "endpoint-url {{server}}"
     ],
     "csi": {
-      "driver": "s3.csi.drycc.cc",
+      "driver": "s3.csi.drycc.dev",
       "volumeHandle": "{{bucket}}",
       "nodeStageSecretRef": {
         "name": "{{secret_name}}",

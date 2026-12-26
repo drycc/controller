@@ -133,7 +133,7 @@ class MyModel(UuidAuditedModel):
     
     @property
     def scheduler(self):
-        labels = {"drycc.cc/workspace": self.workspace.id}
+        labels = {"drycc.dev/workspace": self.workspace.id}
         return get_scheduler(metadata={"labels": labels, "annotations": dict(labels)})
     
     def save(self, *args, **kwargs):
@@ -745,7 +745,7 @@ logger = logging.getLogger(__name__)
 ## App Namespace Lifecycle
 
 - App Namespaces reuse the existing identity metadata: labels `heritage=drycc` and
-  `drycc.cc/app=<app-id>`, plus annotation `app.kubernetes.io/managed-by=drycc`. Do not add a
+  `drycc.dev/app=<app-id>`, plus annotation `app.kubernetes.io/managed-by=drycc`. Do not add a
   parallel Namespace-type label. The App label value must equal the Namespace name before
   creation compensation or orphan cleanup may delete it.
 - Initial App creation uses `App.creation_lock(app_id)` (`app:create:<app-id>`) to serialize
@@ -759,10 +759,10 @@ logger = logging.getLogger(__name__)
   explicitly inside that orchestration with the signal callback suppressed, so a nested outer
   transaction cannot move the failure beyond the compensation boundary.
 - `App.transfer_to()` holds the App row lock while it saves and merge-patches the Namespace's
-  `drycc.cc/workspace` label and annotation, preserving unrelated metadata and serializing
+  `drycc.dev/workspace` label and annotation, preserving unrelated metadata and serializing
   concurrent transfers. Transfer failures roll back the previous Workspace and never delete
   the Namespace.
-- `cleanup_app_namespaces` lists only `heritage=drycc` Namespaces with `drycc.cc/app` present,
+- `cleanup_app_namespaces` lists only `heritage=drycc` Namespaces with `drycc.dev/app` present,
   revalidates identity metadata under the creation lock, and reads App existence from the
   primary database. It performs no database writes and never initializes missing model rows.
   Run it as `drycc-controller-cleanup-app-namespaces` in the existing daily CronJob.
@@ -778,7 +778,7 @@ logger = logging.getLogger(__name__)
   `QuerySet.update()` to avoid `App.save()` provisioning side effects.
 - Do not implement archive through `App.scale()`, because it also persists zero replicas in
   `App.structure`. Archive actual Kubernetes workloads and use per-resource restore patches.
-  Preserve the first `drycc.cc/archive` value on repeated archive, skip unannotated resources
+  Preserve the first `drycc.dev/archive` value on repeated archive, skip unannotated resources
   on unarchive, and raise `KubeException` for malformed restore data.
 - App lifecycle transitions are fail-closed: set `archived=True` before Kubernetes archive
   operations and keep it set on failure. Set `archived=False` only after successful restore.
@@ -793,7 +793,7 @@ logger = logging.getLogger(__name__)
   lock acquisition failure raises `ServiceUnavailable`, not a successful skip. Recovery takes
   exactly one lifecycle lock. Keep the stale-archived refreshes in `state_to_k8s()` and
   `sync_autoscale()` as defense in depth, but never acquire nested lifecycle locks there.
-- `drycc.cc/archive` stores a JSON Merge Patch directly (no schema version or envelope).
+- `drycc.dev/archive` stores a JSON Merge Patch directly (no schema version or envelope).
   Archive HPA scale-up before scaling workloads to zero; restore workloads before restoring HPA.
   Only set `spec.behavior.scaleUp.selectPolicy: Disabled`; do not delete or recreate HPAs and
   do not change `minReplicas` or `maxReplicas`.

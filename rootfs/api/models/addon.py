@@ -109,14 +109,14 @@ class AddonInstance(UuidAuditedModel):
             ignore_exception=True)
         if response.status_code == 404:
             xr = {
-                "apiVersion": "addons.drycc.cc/v1",
+                "apiVersion": "addons.drycc.dev/v1",
                 "kind": self.kind,
                 "metadata": {
                     "name": self.name,
                     "namespace": self.app.id,
                     "labels": {
                         "app.kubernetes.io/name": self.kind.lower(),
-                        "app.drycc.cc/workspace": self.app.workspace.id,
+                        "app.drycc.dev/workspace": self.app.workspace.id,
                     },
                 },
                 "spec": {

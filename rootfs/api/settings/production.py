@@ -369,7 +369,7 @@ DRYCC_APPLY_TASKS = int(os.environ.get('DRYCC_APPLY_TASKS', '20'))
 
 # Drycc filer image
 # Provide get and put operations for `drycc volumes:client`
-DRYCC_FILER_IMAGE = os.environ.get('DRYCC_FILER_IMAGE', 'registry.drycc.cc/drycc/filer:canary')
+DRYCC_FILER_IMAGE = os.environ.get('DRYCC_FILER_IMAGE', 'registry.drycc.dev/drycc/filer:canary')
 DRYCC_FILER_IMAGE_PULL_POLICY = os.environ.get('DRYCC_FILER_IMAGE_PULL_POLICY', 'IfNotPresent')
 DRYCC_FILER_DURATION = int(os.environ.get('DRYCC_FILER_DURATION', '3600'))
 
@@ -522,7 +522,7 @@ QUICKWIT_SEARCHER_URL = os.environ.get('QUICKWIT_SEARCHER_URL', None)
 QUICKWIT_LOG_INDEX_PREFIX = os.environ.get('QUICKWIT_LOG_INDEX_PREFIX', None)
 
 # Workflow-manager Configuration Options
-# for example https://manager.drycc.cc/v1/clusters/{cluster_id}
+# for example https://manager.drycc.dev/v1/clusters/{cluster_id}
 WORKFLOW_MANAGER_URL = os.environ.get('WORKFLOW_MANAGER_URL', None)
 DRYCC_USAGE_OUTBOX_RETENTION_SECONDS = int(os.environ.get(
     'DRYCC_USAGE_OUTBOX_RETENTION_SECONDS', 604800))

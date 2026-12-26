@@ -68,7 +68,7 @@ class Gateway(AuditedModel):
 
     @property
     def labels(self):
-        return {"drycc.cc/gateway": self.name}
+        return {"drycc.dev/gateway": self.name}
 
     @property
     def addresses(self):

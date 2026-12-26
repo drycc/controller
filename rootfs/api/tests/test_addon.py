@@ -33,7 +33,7 @@ ADDONCLASS_DATA = {
         'storageModel': 'bundle',
         'visiblePaths': ['name', 'description', 'allowCreate', 'allowUpdate'],
         'targetResource': {
-            'apiVersion': 'addons.drycc.cc/v1', 'kind': 'Valkey', 'plural': 'valkeys',
+            'apiVersion': 'addons.drycc.dev/v1', 'kind': 'Valkey', 'plural': 'valkeys',
         },
         'plans': [
             {
@@ -84,7 +84,7 @@ GENERIC_ADDONCLASS_DATA = {
         'multiplierFrom': 'replicas',
         'visiblePaths': ['name', 'description', 'allowCreate', 'allowUpdate'],
         'targetResource': {
-            'apiVersion': 'addons.drycc.cc/v1', 'kind': 'Generic', 'plural': 'generics',
+            'apiVersion': 'addons.drycc.dev/v1', 'kind': 'Generic', 'plural': 'generics',
         },
         'plans': [
             {

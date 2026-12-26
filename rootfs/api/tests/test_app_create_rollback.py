@@ -321,8 +321,8 @@ class AppCreateRollbackTest(DryccTransactionTestCase):
         data = self.scheduler.ns.get(app_id).json()
         metadata = data['metadata']
         self.assertEqual(metadata['labels']['heritage'], 'drycc')
-        self.assertEqual(metadata['labels']['drycc.cc/app'], app_id)
-        self.assertEqual(metadata['labels']['drycc.cc/workspace'], self.workspace_id)
+        self.assertEqual(metadata['labels']['drycc.dev/app'], app_id)
+        self.assertEqual(metadata['labels']['drycc.dev/workspace'], self.workspace_id)
         self.assertEqual(
             metadata['annotations']['app.kubernetes.io/managed-by'], 'drycc')
         self.assertTrue(App.is_controller_app_namespace(data))

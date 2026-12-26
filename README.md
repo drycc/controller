@@ -1,6 +1,6 @@
 # Drycc Controller
 
-[![Build Status](https://woodpecker.drycc.cc/api/badges/drycc/controller/status.svg)](https://woodpecker.drycc.cc/drycc/controller)
+[![Build Status](https://woodpecker.drycc.dev/api/badges/drycc/controller/status.svg)](https://woodpecker.drycc.dev/drycc/controller)
 [![codecov.io](https://codecov.io/github/drycc/controller/coverage.svg?branch=main)](https://codecov.io/github/drycc/controller?branch=main)
 
 Drycc (pronounced DAY-iss) Workflow is an open source Platform as a Service (PaaS) that adds a developer-friendly layer to any [Kubernetes](http://kubernetes.io) cluster, making it easy to deploy and manage applications on your own servers.
@@ -64,7 +64,7 @@ When you've built your new feature or fixed a bug, make sure you've added approp
 Also, since this component is central to the platform, it's recommended that you manually test and verify that your feature or fix works as expected. To do so, ensure the following environment variables are set:
 
 * `DRYCC_REGISTRY` - A Container registry that you have push access to and your Kubernetes cluster can pull from
-  * If this is [Drycc Registry](https://registry.drycc.cc/), leave this variable empty
+  * If this is [Drycc Registry](https://registry.drycc.dev/), leave this variable empty
 * `IMAGE_PREFIX` - The organization in the Container repository. This defaults to `drycc`, but if you don't have access to that organization, set this to one you have push access to.
 * `SHORT_NAME` (optional) - The name of the image. This defaults to `controller`
 * `VERSION` (optional) - The tag of the Container image. This defaults to the current Git SHA (the output of `git rev-parse --short HEAD`)

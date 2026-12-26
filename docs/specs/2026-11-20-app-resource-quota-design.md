@@ -53,7 +53,7 @@ per-container ephemeral-storage requirements that existing LimitPlans may not de
 are capped at 10 and each supported Route kind at 20. ListenerSets are intentionally not capped
 because the Controller generates them internally. Addon resources do not have a generic model-level
 limit: once their Kind and plural are determined, they can be capped explicitly with
-`count/<determined-plural>.addons.drycc.cc`; ResourceQuota has no cross-Kind wildcard.
+`count/<determined-plural>.addons.drycc.dev`; ResourceQuota has no cross-Kind wildcard.
 
 References: [Fly.io Machine sizing](https://docs.fly.io/launch/scale-machine),
 [Heroku dyno sizes](https://devcenter.heroku.com/articles/dyno-sizes),

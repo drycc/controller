@@ -1303,7 +1303,7 @@ class MockSchedulerClient(KubeHTTPClient):
                             }
                         },
                         "containers": [{
-                            "image": "registry.drycc.cc/drycc/drycc",
+                            "image": "registry.drycc.dev/drycc/drycc",
                             "imagePullPolicy": "IfNotPresent",
                             "name": "drycc"
                         }]
@@ -1355,7 +1355,7 @@ class MockSchedulerClient(KubeHTTPClient):
                     },
                     "spec": {
                             "containers": [{
-                                "image": "registry.drycc.cc/drycc/drycc",
+                                "image": "registry.drycc.dev/drycc/drycc",
                                 "imagePullPolicy": "IfNotPresent",
                                 "name": "drycc"
                             }]

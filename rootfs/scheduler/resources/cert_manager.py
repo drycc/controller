@@ -21,7 +21,7 @@ class Issuer(Resource):
                 if kwargs.get("selfSigned") is not None
                 else {
                     "acme": {
-                        "email": "drycc@drycc.cc",
+                        "email": "drycc@drycc.dev",
                         "privateKeySecretRef": {
                             "name": f"{name}-acme-private-key-secret"
                         },

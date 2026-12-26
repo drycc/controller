@@ -33,7 +33,7 @@ class ResourceQuotaTest(TestCase):
         scheduler = scheduler_mock.MockSchedulerClient(
             settings.SCHEDULER_URL,
             metadata={
-                'labels': {'drycc.cc/app': 'test-app'},
+                'labels': {'drycc.dev/app': 'test-app'},
                 'annotations': {'app.kubernetes.io/managed-by': 'drycc'},
             },
         )
@@ -41,7 +41,7 @@ class ResourceQuotaTest(TestCase):
             self.namespace, 'drycc-app', spec={'hard': {'pods': '50'}}, ignore_exception=False)
         data = response.json()
         self.assertEqual(response.status_code, 201, data)
-        self.assertEqual(data['metadata']['labels']['drycc.cc/app'], 'test-app')
+        self.assertEqual(data['metadata']['labels']['drycc.dev/app'], 'test-app')
         self.assertEqual(
             data['metadata']['annotations']['app.kubernetes.io/managed-by'], 'drycc')
 

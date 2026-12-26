@@ -206,14 +206,14 @@ install_addon_fixtures() {
   log "install shared Addon API from $api_chart and Generic fixture"
   helm template drycc-addons-api "$api_chart" | kubectl apply -f -
   kubectl wait --for=condition=Established \
-    crd/addonclasses.addons.drycc.cc --timeout=120s
+    crd/addonclasses.addons.drycc.dev --timeout=120s
   kubectl apply -f - <<'EOF'
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
-  name: generics.addons.drycc.cc
+  name: generics.addons.drycc.dev
 spec:
-  group: addons.drycc.cc
+  group: addons.drycc.dev
   scope: Namespaced
   names:
     plural: generics
@@ -247,7 +247,7 @@ spec:
       subresources:
         status: {}
 ---
-apiVersion: addons.drycc.cc/v1
+apiVersion: addons.drycc.dev/v1
 kind: AddonClass
 metadata:
   name: generic
@@ -256,7 +256,7 @@ spec:
   storageModel: custom
   visiblePaths: [name, description, allowCreate, allowUpdate]
   targetResource:
-    apiVersion: addons.drycc.cc/v1
+    apiVersion: addons.drycc.dev/v1
     kind: Generic
     plural: generics
   plans:
@@ -273,7 +273,7 @@ spec:
       allowUpdate: [image.tag, replicas]
 EOF
   kubectl wait --for=condition=Established \
-    crd/generics.addons.drycc.cc --timeout=120s
+    crd/generics.addons.drycc.dev --timeout=120s
 }
 
 install_deps() {
@@ -545,7 +545,7 @@ prepare_test_access() {
 wait_for_webhook() {
   log "probe mutate webhook"
   kubectl create namespace e2e-webhook-probe --dry-run=client -o yaml | kubectl apply -f - > /dev/null
-  kubectl label namespace e2e-webhook-probe drycc.cc/app=e2e-webhook-probe --overwrite > /dev/null
+  kubectl label namespace e2e-webhook-probe drycc.dev/app=e2e-webhook-probe --overwrite > /dev/null
   kubectl -n e2e-webhook-probe create deployment probe \
     --image=docker.io/library/busybox:1.37 --replicas=1 \
     -- sh -c 'sleep 3600' > /dev/null 2>&1 || true

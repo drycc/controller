@@ -1,7 +1,7 @@
 imageOrg: "drycc"
 imagePullPolicy: "Always"
 imageTag: "canary"
-imageRegistry: "registry.drycc.cc"
+imageRegistry: "registry.drycc.dev"
 ## Enable diagnostic mode
 ##
 diagnosticMode:
@@ -17,7 +17,7 @@ diagnosticMode:
   args:
     - infinity
 # A comma-separated list of URLs to send app release information to
-# See https://www.drycc.cc/managing-workflow/deploy-hooks/
+# See https://www.drycc.dev/managing-workflow/deploy-hooks/
 deployHookUrls: ""
 timezone: "UTC"
 # Possible values are:
@@ -30,7 +30,7 @@ k8sApiVerifyTls: "true"
 # Set app image pull policy
 appImagePullPolicy: "Always"
 # Filer settings image and image pull policy
-filerImage: "registry.drycc.cc/drycc/filer:canary"
+filerImage: "registry.drycc.dev/drycc/filer:canary"
 filerImagePullPolicy: "Always"
 # Set app gateway, It is used for application gateway.
 appGatewayClass: ""
@@ -102,7 +102,7 @@ api:
     #   cpu: 100m
     #   memory: 30Mi
   nodeAffinityPreset:
-    key: "drycc.cc/node"
+    key: "drycc.dev/node"
     type: "soft"
     values:
     - "true"
@@ -125,7 +125,7 @@ celery:
     #   cpu: 100m
     #   memory: 30Mi
   nodeAffinityPreset:
-    key: "drycc.cc/node"
+    key: "drycc.dev/node"
     type: "soft"
     values:
     - "true"
@@ -148,7 +148,7 @@ metric:
     #   cpu: 100m
     #   memory: 30Mi
   nodeAffinityPreset:
-    key: "drycc.cc/node"
+    key: "drycc.dev/node"
     type: "soft"
     values:
     - "true"
@@ -171,7 +171,7 @@ mutate:
     #   cpu: 100m
     #   memory: 30Mi
   nodeAffinityPreset:
-    key: "drycc.cc/node"
+    key: "drycc.dev/node"
     type: "soft"
     values:
     - "true"
@@ -204,7 +204,7 @@ victoriametrics:
 
 global:
   # Admin email, used for each component to send email to administrator
-  email: "drycc@drycc.cc"
+  email: "drycc@drycc.dev"
   # The public resolvable hostname to build your cluster with.
   #
   # This will be the hostname that is used to build endpoints such as "drycc.$HOSTNAME"

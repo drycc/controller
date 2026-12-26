@@ -140,7 +140,7 @@ class ReleaseTest(DryccTransactionTestCase):
         app_id = self.create_app()
         url = f"/v2/apps/{app_id}/build"
         body = {
-            'image': 'registry.drycc.cc:5555/autotest/example:git-fadf1231',
+            'image': 'registry.drycc.dev:5555/autotest/example:git-fadf1231',
             'stack': 'heroku-18',
             'sha': 'a'*40,
             'dryccfile': {
@@ -202,15 +202,15 @@ class ReleaseTest(DryccTransactionTestCase):
                         "deploy": {
                             "command": ["bash", "-c"],
                             "args": ["bundle exec puma -C config/puma.rb"],
-                            "image": "registry.drycc.cc:7070/myapp/web:git-123fsa1",
+                            "image": "registry.drycc.dev:7070/myapp/web:git-123fsa1",
                         },
                     },
                 },
             },
         }
-        default_image = 'registry.drycc.cc:5555/autotest/example:git-fadf1231'
-        worker_image = "registry.drycc.cc:5555/autotest/example:git-fadf1231-worker"
-        worker_4_image = "registry.drycc.cc:7070/myapp/web:git-123fsa1"
+        default_image = 'registry.drycc.dev:5555/autotest/example:git-fadf1231'
+        worker_image = "registry.drycc.dev:5555/autotest/example:git-fadf1231-worker"
+        worker_4_image = "registry.drycc.dev:7070/myapp/web:git-123fsa1"
 
         with mock.patch('scheduler.resources.pod.Pod.watch') as mock_kube:
             mock_kube.return_value = ['up', 'down']
@@ -759,10 +759,10 @@ class ReleaseTest(DryccTransactionTestCase):
                     "ptype": "web",
                     "run": {
                         "args": ["sleep", "60s"],
-                        "image": "registry.drycc.cc/drycc/base:bookworm-web",
+                        "image": "registry.drycc.dev/drycc/base:bookworm-web",
                     },
                     "deploy": {
-                        "image": "registry.drycc.cc/drycc/python-dev",
+                        "image": "registry.drycc.dev/drycc/python-dev",
                         "args": ["python", "-m", "http.server", "5000"]
                     },
                 },
@@ -770,7 +770,7 @@ class ReleaseTest(DryccTransactionTestCase):
                     "ptype": "task",
                     "run": {
                         "args": ["sleep", "60s"],
-                        "image": "registry.drycc.cc/drycc/base:bookworm-task",
+                        "image": "registry.drycc.dev/drycc/base:bookworm-task",
                         "timeout": 3000
                     },
                     "deploy": {
@@ -798,7 +798,7 @@ class ReleaseTest(DryccTransactionTestCase):
         # change timeout
         dryccfile['pipeline']['web.toml']['run']['timeout'] = 3600
         dryccfile['pipeline']['web.toml']['deploy'] = {
-            'image': 'registry.drycc.cc/drycc/python-dev:latest',
+            'image': 'registry.drycc.dev/drycc/python-dev:latest',
         }
         build = Build.objects.create(
             app=app, image="qwerty", procfile={},

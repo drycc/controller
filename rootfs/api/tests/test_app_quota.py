@@ -55,7 +55,7 @@ class AppResourceQuotaTest(DryccTestCase):
 
     def test_resource_quota_template_renders_workspace(self, mock_requests):
         template = (
-            '{"metadata": {"annotations": {"drycc.cc/template-workspace": "{{workspace}}"}},'
+            '{"metadata": {"annotations": {"drycc.dev/template-workspace": "{{workspace}}"}},'
             ' "spec": {"hard": {"pods": "50"}}}'
         )
         with self.settings(DRYCC_RESOURCE_QUOTA_TEMPLATE=template):
@@ -63,7 +63,7 @@ class AppResourceQuotaTest(DryccTestCase):
         response = self.scheduler.resourcequotas.get(
             self.app.id, 'drycc-app', ignore_exception=False)
         annotations = response.json()['metadata']['annotations']
-        self.assertEqual(annotations['drycc.cc/template-workspace'], self.workspace.id)
+        self.assertEqual(annotations['drycc.dev/template-workspace'], self.workspace.id)
 
     def test_existing_custom_resource_quota_is_not_overwritten(self, mock_requests):
         custom_hard = {'pods': '99', 'requests.cpu': '25'}

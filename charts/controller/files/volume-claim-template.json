@@ -2,7 +2,7 @@
 {
   "metadata": {
     "annotations": {
-      "billing.drycc.cc/type": "usage"
+      "billing.drycc.dev/type": "usage"
     }
   },
   "spec": {
@@ -22,7 +22,7 @@
 {
   "metadata": {
     "annotations": {
-      "billing.drycc.cc/type": "basic"
+      "billing.drycc.dev/type": "basic"
     }
   },
   "spec": {
@@ -42,7 +42,7 @@
 {
   "metadata": {
     "annotations": {
-      "billing.drycc.cc/type": "basic"
+      "billing.drycc.dev/type": "basic"
     }
   },
   "spec": {

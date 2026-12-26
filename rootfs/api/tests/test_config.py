@@ -1000,7 +1000,7 @@ class ConfigTest(DryccTransactionTestCase):
         self.assertEqual([value1, value2], response.data['values'])
 
         # set config WEBSITE
-        value3 = {"name": "WEBSITE", "value": "www.drycc.cc", "group": "global"}
+        value3 = {"name": "WEBSITE", "value": "www.drycc.dev", "group": "global"}
         body = {'values': [value3]}
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 201, response.data)
@@ -1023,7 +1023,7 @@ class ConfigTest(DryccTransactionTestCase):
 
     def test_diff_ptypes(self, mock_requests):
         app_id = self.create_app()
-        value1 = {"name": "WEBSITE", "value": "www.drycc.cc", "group": "global"}
+        value1 = {"name": "WEBSITE", "value": "www.drycc.dev", "group": "global"}
         body = {'values': [value1]}
         url = f"/v2/apps/{app_id}/config"
         response = self.client.post(url, body)
@@ -1066,7 +1066,7 @@ class ConfigTest(DryccTransactionTestCase):
         config = Config.objects.get(uuid=uuid)
         old_config = config.previous()
         self.assertEqual(config.diff_ptypes(old_config, ["web", "task"]), {"task"})
-        self.assertEqual(config.envs("task"), {'WEBSITE': 'www.drycc.cc', 'DEBUG': 'true'})
+        self.assertEqual(config.envs("task"), {'WEBSITE': 'www.drycc.dev', 'DEBUG': 'true'})
 
     def test_config_from_dryccfile(self, mock_requests):
         app_id = self.create_app()
@@ -1111,14 +1111,14 @@ class ConfigTest(DryccTransactionTestCase):
             url = f"/v2/apps/{app_id}/build"
             response = self.client.post(url, build_body)
             self.assertEqual(response.status_code, 201, response.data)
-        value1 = {"name": "WEBSITE", "value": "www.drycc.cc", "group": "global"}
+        value1 = {"name": "WEBSITE", "value": "www.drycc.dev", "group": "global"}
         body = {'values': [value1]}
         url = f"/v2/apps/{app_id}/config"
         response = self.client.post(url, body)
         self.assertEqual(response.status_code, 201, response.data)
         release = app.release_set.latest()
         self.assertEqual(release.failed, False)
-        self.assertEqual(release.config.envs("web"), {"WEBSITE": "www.drycc.cc"})
+        self.assertEqual(release.config.envs("web"), {"WEBSITE": "www.drycc.dev"})
         # set env by dryccfile
         build_body['dryccfile']['config'] = {
             "mygroup1": {

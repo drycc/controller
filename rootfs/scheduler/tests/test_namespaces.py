@@ -20,12 +20,12 @@ class NamespacesTest(TestCase):
             settings.SCHEDULER_URL,
             metadata={
                 'labels': {
-                    'drycc.cc/app': 'test-app',
-                    'drycc.cc/workspace': 'test-workspace',
+                    'drycc.dev/app': 'test-app',
+                    'drycc.dev/workspace': 'test-workspace',
                 },
                 'annotations': {
                     'app.kubernetes.io/managed-by': 'drycc',
-                    'drycc.cc/app': 'test-app',
+                    'drycc.dev/app': 'test-app',
                 }
             }
         )
@@ -35,11 +35,11 @@ class NamespacesTest(TestCase):
 
         self.assertEqual(response.status_code, 201, data)
         self.assertEqual(data['metadata']['labels']['heritage'], 'drycc')
-        self.assertEqual(data['metadata']['labels']['drycc.cc/app'], 'test-app')
-        self.assertEqual(data['metadata']['labels']['drycc.cc/workspace'], 'test-workspace')
+        self.assertEqual(data['metadata']['labels']['drycc.dev/app'], 'test-app')
+        self.assertEqual(data['metadata']['labels']['drycc.dev/workspace'], 'test-workspace')
         self.assertEqual(
             data['metadata']['annotations']['app.kubernetes.io/managed-by'], 'drycc')
-        self.assertEqual(data['metadata']['annotations']['drycc.cc/app'], 'test-app')
+        self.assertEqual(data['metadata']['annotations']['drycc.dev/app'], 'test-app')
 
     def test_create_namespace(self):
         # subclassed function does all the checking
@@ -51,26 +51,26 @@ class NamespacesTest(TestCase):
             settings.SCHEDULER_URL,
             metadata={
                 'labels': {
-                    'drycc.cc/app': 'test-app',
-                    'drycc.cc/workspace': 'source-workspace',
+                    'drycc.dev/app': 'test-app',
+                    'drycc.dev/workspace': 'source-workspace',
                     'example.com/custom': 'keep',
                 },
                 'annotations': {
                     'app.kubernetes.io/managed-by': 'drycc',
-                    'drycc.cc/app': 'test-app',
-                    'drycc.cc/workspace': 'source-workspace',
+                    'drycc.dev/app': 'test-app',
+                    'drycc.dev/workspace': 'source-workspace',
                     'example.com/custom': 'keep',
                 },
             },
         )
         scheduler.ns.create(namespace)
-        scheduler.metadata['labels']['drycc.cc/workspace'] = 'target-workspace'
-        scheduler.metadata['annotations']['drycc.cc/workspace'] = 'target-workspace'
+        scheduler.metadata['labels']['drycc.dev/workspace'] = 'target-workspace'
+        scheduler.metadata['annotations']['drycc.dev/workspace'] = 'target-workspace'
 
         response = scheduler.ns.patch(namespace, manifest={
             'metadata': {
-                'labels': {'drycc.cc/workspace': 'target-workspace'},
-                'annotations': {'drycc.cc/workspace': 'target-workspace'},
+                'labels': {'drycc.dev/workspace': 'target-workspace'},
+                'annotations': {'drycc.dev/workspace': 'target-workspace'},
             },
         })
 
@@ -79,14 +79,14 @@ class NamespacesTest(TestCase):
         self.assertEqual(data['metadata']['name'], namespace)
         self.assertEqual(data['metadata']['labels'], {
             'heritage': 'drycc',
-            'drycc.cc/app': 'test-app',
-            'drycc.cc/workspace': 'target-workspace',
+            'drycc.dev/app': 'test-app',
+            'drycc.dev/workspace': 'target-workspace',
             'example.com/custom': 'keep',
         })
         self.assertEqual(data['metadata']['annotations'], {
             'app.kubernetes.io/managed-by': 'drycc',
-            'drycc.cc/app': 'test-app',
-            'drycc.cc/workspace': 'target-workspace',
+            'drycc.dev/app': 'test-app',
+            'drycc.dev/workspace': 'target-workspace',
             'example.com/custom': 'keep',
         })
 
@@ -104,11 +104,11 @@ class NamespacesTest(TestCase):
         namespace = generate_random_name()
         scheduler = scheduler_mock.MockSchedulerClient(
             settings.SCHEDULER_URL,
-            metadata={'labels': {'drycc.cc/app': 'test-app'}},
+            metadata={'labels': {'drycc.dev/app': 'test-app'}},
         )
         scheduler.ns.create(namespace)
 
-        response = scheduler.ns.get(labels={'drycc.cc/app': None})
+        response = scheduler.ns.get(labels={'drycc.dev/app': None})
 
         data = response.json()
         self.assertEqual(response.status_code, 200, data)

@@ -5,7 +5,7 @@ metadata:
   labels:
     heritage: drycc
   annotations:
-    component.drycc.cc/version: {{ .Values.imageTag }}
+    component.drycc.dev/version: {{ .Values.imageTag }}
 spec:
   timeZone: "Etc/UTC"
   schedule: "*/15 * * * *"

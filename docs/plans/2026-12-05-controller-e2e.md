@@ -444,7 +444,7 @@ Expected: fail with `scenario archive is not implemented`.
 
 - [ ] **Step 3: Implement the scenario**
 
-Check the archive endpoint paths in `rootfs/api/urls.py` before writing the request. Assert the HPA annotation `drycc.cc/archive` and `spec.behavior.scaleUp.selectPolicy: Disabled`. Reuse `prepare_deployed_app`.
+Check the archive endpoint paths in `rootfs/api/urls.py` before writing the request. Assert the HPA annotation `drycc.dev/archive` and `spec.behavior.scaleUp.selectPolicy: Disabled`. Reuse `prepare_deployed_app`.
 
 - [ ] **Step 4: Run to verify it passes**
 

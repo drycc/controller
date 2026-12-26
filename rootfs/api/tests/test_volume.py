@@ -426,7 +426,7 @@ class VolumeTest(DryccTransactionTestCase):
                 'type': 'nfs',
                 'parameters': {
                     'nfs': {
-                        'server': 'test.drycc.cc',
+                        'server': 'test.drycc.dev',
                         'path': '/',
                     }
                 }
@@ -635,7 +635,7 @@ class VolumeTest(DryccTransactionTestCase):
         pv_create.assert_called_once()
         spec = pv_create.call_args.kwargs['spec']
         csi = spec['csi']
-        self.assertEqual(csi['driver'], 's3.csi.drycc.cc')
+        self.assertEqual(csi['driver'], 's3.csi.drycc.dev')
         self.assertEqual(csi['volumeHandle'], 'builds')
         self.assertNotIn('volumeAttributes', csi)
         for ref in ('nodeStageSecretRef', 'nodePublishSecretRef'):

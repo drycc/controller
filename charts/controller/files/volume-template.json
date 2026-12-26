@@ -45,7 +45,7 @@
       "endpoint-url {{server}}"
     ],
     "csi": {
-      "driver": "s3.csi.drycc.cc",
+      "driver": "s3.csi.drycc.dev",
       "volumeHandle": "{{bucket}}",
       "nodeStageSecretRef": {
         "name": "{{secret_name}}",

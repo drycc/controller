@@ -11,10 +11,10 @@ from scheduler.mock import MockSchedulerClient
 class ClientResourceIsolationTest(TestCase):
     def assert_resource_instances_are_isolated(self, client_class):
         first_metadata = {
-            'labels': {'drycc.cc/app': 'first', 'drycc.cc/workspace': 'first-workspace'}
+            'labels': {'drycc.dev/app': 'first', 'drycc.dev/workspace': 'first-workspace'}
         }
         second_metadata = {
-            'labels': {'drycc.cc/app': 'second', 'drycc.cc/workspace': 'second-workspace'}
+            'labels': {'drycc.dev/app': 'second', 'drycc.dev/workspace': 'second-workspace'}
         }
         first = client_class(settings.SCHEDULER_URL, metadata=first_metadata)
         second = client_class(settings.SCHEDULER_URL, metadata=second_metadata)
@@ -23,7 +23,7 @@ class ClientResourceIsolationTest(TestCase):
                 (first, first_metadata), (second, second_metadata),
                 (first, first_metadata), (second, second_metadata)):
             for resource_name in ('deployment', 'pod', 'service'):
-                app = metadata['labels']['drycc.cc/app']
+                app = metadata['labels']['drycc.dev/app']
                 with self.subTest(app=app, resource=resource_name):
                     resource = getattr(client, resource_name)
                     self.assertIs(resource.client, client)

@@ -8,11 +8,11 @@ kind: MutatingWebhookConfiguration
 metadata:
   name: {{ .Release.Namespace }}-controller-mutate
   annotations:
-    component.drycc.cc/version: {{ .Values.imageTag }}
+    component.drycc.dev/version: {{ .Values.imageTag }}
   labels:
     heritage: drycc
 webhooks:
-- name: mutate.drycc.cc
+- name: mutate.drycc.dev
   sideEffects: NoneOnDryRun
   admissionReviewVersions: ["v1"]
   clientConfig:
@@ -24,7 +24,7 @@ webhooks:
   failurePolicy: Ignore
   namespaceSelector:
     matchExpressions:
-    - key: drycc.cc/app
+    - key: drycc.dev/app
       operator: Exists
   rules:
   - operations: ["UPDATE"]
@@ -46,7 +46,7 @@ kind: Secret
 metadata:
   name: controller-mutate-cert
   annotations:
-    component.drycc.cc/version: {{ .Values.imageTag }}
+    component.drycc.dev/version: {{ .Values.imageTag }}
   labels:
     heritage: drycc
 type: Opaque

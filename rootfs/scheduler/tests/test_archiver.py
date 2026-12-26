@@ -86,7 +86,7 @@ class NamespaceArchiverTest(TestCase):
         deployment = self.scheduler.deployment.get(self.namespace, name).json()
         self.assertEqual(deployment['spec']['replicas'], 0)
         restore = json.loads(
-            deployment['metadata']['annotations']['drycc.cc/archive'])
+            deployment['metadata']['annotations']['drycc.dev/archive'])
         self.assertEqual(restore, {'spec': {'replicas': 3}})
 
     def test_unarchive_deployment_restores_replicas_and_removes_annotation(self):
@@ -101,13 +101,13 @@ class NamespaceArchiverTest(TestCase):
 
         deployment = self.scheduler.deployment.get(self.namespace, name).json()
         self.assertEqual(deployment['spec']['replicas'], 4)
-        self.assertNotIn('drycc.cc/archive', deployment['metadata']['annotations'])
+        self.assertNotIn('drycc.dev/archive', deployment['metadata']['annotations'])
 
     def test_unarchive_accepts_list_items_without_kind(self):
         workload = {
             'metadata': {
                 'name': 'deployment-without-kind',
-                'annotations': {'drycc.cc/archive': '{"spec":{"replicas":3}}'},
+                'annotations': {'drycc.dev/archive': '{"spec":{"replicas":3}}'},
             },
             'spec': {'replicas': 0},
         }
@@ -138,13 +138,13 @@ class NamespaceArchiverTest(TestCase):
         statefulset = self.scheduler.statefulset.get(self.namespace, name).json()
         self.assertEqual(statefulset['spec']['replicas'], 0)
         restore = json.loads(
-            statefulset['metadata']['annotations']['drycc.cc/archive'])
+            statefulset['metadata']['annotations']['drycc.dev/archive'])
         self.assertEqual(restore, {'spec': {'replicas': 2}})
 
         archiver.unarchive(self.namespace)
         statefulset = self.scheduler.statefulset.get(self.namespace, name).json()
         self.assertEqual(statefulset['spec']['replicas'], 2)
-        self.assertNotIn('drycc.cc/archive', statefulset['metadata']['annotations'])
+        self.assertNotIn('drycc.dev/archive', statefulset['metadata']['annotations'])
 
     def test_archive_and_unarchive_hpa_created_with_v1(self):
         target = self.create_deployment(replicas=2)
@@ -169,7 +169,7 @@ class NamespaceArchiverTest(TestCase):
         archiver.unarchive(self.namespace)
         hpa = self.get_hpa(target)
         self.assertNotIn('scaleUp', hpa['spec'].get('behavior', {}))
-        self.assertNotIn('drycc.cc/archive', hpa['metadata']['annotations'])
+        self.assertNotIn('drycc.dev/archive', hpa['metadata']['annotations'])
 
     def test_archive_and_unarchive_hpa_scale_up(self):
         target = self.create_deployment(replicas=3)
@@ -185,7 +185,7 @@ class NamespaceArchiverTest(TestCase):
         self.assertEqual(hpa['spec']['behavior']['scaleUp']['selectPolicy'], 'Disabled')
         self.assertEqual(hpa['spec']['minReplicas'], 2)
         self.assertEqual(hpa['spec']['maxReplicas'], 6)
-        restore = json.loads(hpa['metadata']['annotations']['drycc.cc/archive'])
+        restore = json.loads(hpa['metadata']['annotations']['drycc.dev/archive'])
         self.assertEqual(
             restore,
             {'spec': {'behavior': {'scaleUp': original_scale_up}}},
@@ -194,7 +194,7 @@ class NamespaceArchiverTest(TestCase):
         archiver.unarchive(self.namespace)
         hpa = self.get_hpa(name)
         self.assertEqual(hpa['spec']['behavior']['scaleUp'], original_scale_up)
-        self.assertNotIn('drycc.cc/archive', hpa['metadata']['annotations'])
+        self.assertNotIn('drycc.dev/archive', hpa['metadata']['annotations'])
 
     def test_unarchive_hpa_restores_missing_scale_up(self):
         target = self.create_deployment(replicas=2)
@@ -203,13 +203,13 @@ class NamespaceArchiverTest(TestCase):
 
         archiver.archive(self.namespace)
         hpa = self.get_hpa(name)
-        restore = json.loads(hpa['metadata']['annotations']['drycc.cc/archive'])
+        restore = json.loads(hpa['metadata']['annotations']['drycc.dev/archive'])
         self.assertEqual(restore, {'spec': {'behavior': {'scaleUp': None}}})
 
         archiver.unarchive(self.namespace)
         hpa = self.get_hpa(name)
         self.assertNotIn('scaleUp', hpa['spec'].get('behavior', {}))
-        self.assertNotIn('drycc.cc/archive', hpa['metadata']['annotations'])
+        self.assertNotIn('drycc.dev/archive', hpa['metadata']['annotations'])
 
     def test_repeated_archive_does_not_overwrite_original_replicas(self):
         name = self.create_deployment(replicas=3)
@@ -223,7 +223,7 @@ class NamespaceArchiverTest(TestCase):
         deployment = self.scheduler.deployment.get(self.namespace, name).json()
         self.assertEqual(deployment['spec']['replicas'], 0)
         restore = json.loads(
-            deployment['metadata']['annotations']['drycc.cc/archive'])
+            deployment['metadata']['annotations']['drycc.dev/archive'])
         self.assertEqual(restore, {'spec': {'replicas': 3}})
 
     def test_unarchive_rejects_invalid_restore_structures_without_changes(self):
@@ -245,7 +245,7 @@ class NamespaceArchiverTest(TestCase):
                     name,
                     manifest={
                         'metadata': {
-                            'annotations': {'drycc.cc/archive': json.dumps(restore)},
+                            'annotations': {'drycc.dev/archive': json.dumps(restore)},
                         }
                     },
                     wait=False,
@@ -255,7 +255,7 @@ class NamespaceArchiverTest(TestCase):
                 deployment = self.scheduler.deployment.get(self.namespace, name).json()
                 self.assertEqual(deployment['spec']['replicas'], 0)
                 self.assertEqual(
-                    deployment['metadata']['annotations']['drycc.cc/archive'],
+                    deployment['metadata']['annotations']['drycc.dev/archive'],
                     json.dumps(restore),
                 )
 
@@ -272,7 +272,7 @@ class NamespaceArchiverTest(TestCase):
                     name,
                     manifest={
                         'metadata': {
-                            'annotations': {'drycc.cc/archive': json.dumps(restore)},
+                            'annotations': {'drycc.dev/archive': json.dumps(restore)},
                         }
                     },
                     api_version='autoscaling/v2',
@@ -283,7 +283,7 @@ class NamespaceArchiverTest(TestCase):
                 self.assertEqual(
                     hpa['spec']['behavior']['scaleUp']['selectPolicy'], 'Disabled')
                 self.assertEqual(
-                    hpa['metadata']['annotations']['drycc.cc/archive'],
+                    hpa['metadata']['annotations']['drycc.dev/archive'],
                     json.dumps(restore),
                 )
 
@@ -294,7 +294,7 @@ class NamespaceArchiverTest(TestCase):
         self.scheduler.deployment.patch(
             self.namespace,
             name,
-            manifest={'metadata': {'annotations': {'drycc.cc/archive': 'invalid'}}},
+            manifest={'metadata': {'annotations': {'drycc.dev/archive': 'invalid'}}},
             wait=False,
         )
 
@@ -310,4 +310,4 @@ class NamespaceArchiverTest(TestCase):
         deployment = self.scheduler.deployment.get(self.namespace, name).json()
         self.assertEqual(deployment['spec']['replicas'], 0)
         self.assertEqual(
-            deployment['metadata']['annotations']['drycc.cc/archive'], 'invalid')
+            deployment['metadata']['annotations']['drycc.dev/archive'], 'invalid')

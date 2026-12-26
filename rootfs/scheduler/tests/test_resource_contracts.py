@@ -147,7 +147,7 @@ class ResourceContractTest(TestCase):
 
     def test_cluster_delete_urls(self):
         expected_urls = {
-            'AddonClass': '/apis/addons.drycc.cc/v1/addonclasses/example',
+            'AddonClass': '/apis/addons.drycc.dev/v1/addonclasses/example',
             'Namespace': '/api/v1/namespaces/example',
             'Node': '/api/v1/nodes/example',
             'PersistentVolume': '/api/v1/persistentvolumes/example',

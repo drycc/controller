@@ -4,7 +4,7 @@ from scheduler.exceptions import KubeException, KubeHTTPException
 
 class AddonClass(Resource):
     api_prefix = 'apis'
-    api_version = 'addons.drycc.cc/v1'
+    api_version = 'addons.drycc.dev/v1'
     short_name = 'addonclasses'
     resource_name = 'addonclasses'
     plural_kind = 'AddonClasses'
@@ -25,7 +25,7 @@ class AddonClass(Resource):
 
 class AddonResource(Resource):
     api_prefix = 'apis'
-    api_version = 'addons.drycc.cc/v1'
+    api_version = 'addons.drycc.dev/v1'
 
     def get(self, namespace, name=None, ignore_exception=True, **kwargs):
         kind = kwargs.pop("kind", None)

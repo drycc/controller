@@ -132,7 +132,7 @@ class AppTest(DryccTestCase):
     def test_infrastructure_reconciliation_preserves_existing_resources(self, mock_requests):
         app = App.objects.get(id=self.create_app())
         custom_hard = {'pods': '99', 'requests.cpu': '25'}
-        custom_spec = {'podSelector': {'matchLabels': {'drycc.cc/custom': 'true'}}}
+        custom_spec = {'podSelector': {'matchLabels': {'drycc.dev/custom': 'true'}}}
         app.scheduler.resourcequotas.create(
             app.id, app.RESOURCE_QUOTA_NAME, spec={'hard': custom_hard})
         app.scheduler.networkpolicy.create(app.id, app.id, spec=custom_spec)
@@ -181,7 +181,7 @@ class AppTest(DryccTestCase):
 
     def test_existing_network_policy_is_not_overwritten(self, mock_requests):
         app = App.objects.get(id=self.create_app())
-        custom_spec = {'podSelector': {'matchLabels': {'drycc.cc/custom': 'true'}}}
+        custom_spec = {'podSelector': {'matchLabels': {'drycc.dev/custom': 'true'}}}
         app.scheduler.networkpolicy.create(app.id, app.id, spec=custom_spec)
         with self.settings(DRYCC_NETWORK_POLICY_TEMPLATE='{"spec": {"podSelector": {}}}'):
             app._create_network_policy()
@@ -689,12 +689,12 @@ class AppTest(DryccTestCase):
         app = App.objects.get(id=app_id)
         self.assertEqual(app.workspace.id, 'wstarget')
         metadata = app.scheduler.ns.get(app_id).json()['metadata']
-        self.assertEqual(metadata['labels']['drycc.cc/workspace'], 'wstarget')
-        self.assertEqual(metadata['annotations']['drycc.cc/workspace'], 'wstarget')
+        self.assertEqual(metadata['labels']['drycc.dev/workspace'], 'wstarget')
+        self.assertEqual(metadata['annotations']['drycc.dev/workspace'], 'wstarget')
         self.assertEqual(metadata['labels']['example.com/custom'], 'keep')
         self.assertEqual(metadata['annotations']['example.com/custom'], 'keep')
         self.assertEqual(metadata['labels']['heritage'], 'drycc')
-        self.assertEqual(metadata['labels']['drycc.cc/app'], app_id)
+        self.assertEqual(metadata['labels']['drycc.dev/app'], app_id)
         self.assertEqual(
             metadata['annotations']['app.kubernetes.io/managed-by'], 'drycc')
 
@@ -718,8 +718,8 @@ class AppTest(DryccTestCase):
         self.assertEqual(App.objects.get(id=app_id).workspace.id, original_workspace)
         delete.assert_not_called()
         metadata = App.objects.get(id=app_id).scheduler.ns.get(app_id).json()['metadata']
-        self.assertEqual(metadata['labels']['drycc.cc/workspace'], original_workspace)
-        self.assertEqual(metadata['annotations']['drycc.cc/workspace'], original_workspace)
+        self.assertEqual(metadata['labels']['drycc.dev/workspace'], original_workspace)
+        self.assertEqual(metadata['annotations']['drycc.dev/workspace'], original_workspace)
 
     def test_transfer_api_requires_workspace(self, mock_requests):
         app_id = self.create_app(name='appxferreqws')
@@ -1749,8 +1749,8 @@ class AppTransferConcurrencyTest(DryccTransactionTestCase):
         app = App.objects.get(id=self.app_id)
         self.assertEqual(app.workspace.id, self.target_b.id)
         metadata = app.scheduler.ns.get(app.id).json()['metadata']
-        self.assertEqual(metadata['labels']['drycc.cc/workspace'], self.target_b.id)
-        self.assertEqual(metadata['annotations']['drycc.cc/workspace'], self.target_b.id)
+        self.assertEqual(metadata['labels']['drycc.dev/workspace'], self.target_b.id)
+        self.assertEqual(metadata['annotations']['drycc.dev/workspace'], self.target_b.id)
 
 
 class AppWorkspaceModelTest(DryccTransactionTestCase):

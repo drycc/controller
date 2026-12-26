@@ -274,7 +274,7 @@ def hpa_scale_up_disabled(app, ptype):
     annotations = hpa.get("metadata", {}).get("annotations", {})
     scale_up = hpa.get("spec", {}).get("behavior", {}).get("scaleUp", {})
     return (
-        "drycc.cc/archive" in annotations
+        "drycc.dev/archive" in annotations
         and scale_up.get("selectPolicy") == "Disabled"
     )
 
@@ -444,24 +444,24 @@ def app_lifecycle():
     body = create_app(api, app, workspace)
     assert body["id"] == app
     namespace = kubectl_json("namespace", app)
-    assert namespace["metadata"]["labels"]["drycc.cc/workspace"] == workspace
-    assert namespace["metadata"]["annotations"]["drycc.cc/workspace"] == workspace
+    assert namespace["metadata"]["labels"]["drycc.dev/workspace"] == workspace
+    assert namespace["metadata"]["annotations"]["drycc.dev/workspace"] == workspace
     assert kubectl_json("resourcequota", "drycc-app", app)
     assert kubectl_json("networkpolicy", None, app)["items"]
 
-    run_kubectl("label", "namespace", app, "e2e.drycc.cc/custom=keep")
-    run_kubectl("annotate", "namespace", app, "e2e.drycc.cc/custom=keep")
+    run_kubectl("label", "namespace", app, "e2e.drycc.dev/custom=keep")
+    run_kubectl("annotate", "namespace", app, "e2e.drycc.dev/custom=keep")
     api.patch(f"/v2/apps/{app}", {"workspace": target_workspace})
     assert api.get(f"/v2/apps/{app}")["workspace"] == target_workspace
     namespace = kubectl_json("namespace", app)
     labels = namespace["metadata"]["labels"]
     annotations = namespace["metadata"]["annotations"]
-    assert labels["drycc.cc/workspace"] == target_workspace
-    assert annotations["drycc.cc/workspace"] == target_workspace
-    assert labels["e2e.drycc.cc/custom"] == "keep"
-    assert annotations["e2e.drycc.cc/custom"] == "keep"
+    assert labels["drycc.dev/workspace"] == target_workspace
+    assert annotations["drycc.dev/workspace"] == target_workspace
+    assert labels["e2e.drycc.dev/custom"] == "keep"
+    assert annotations["e2e.drycc.dev/custom"] == "keep"
     assert labels["heritage"] == "drycc"
-    assert labels["drycc.cc/app"] == app
+    assert labels["drycc.dev/app"] == app
     assert annotations["app.kubernetes.io/managed-by"] == "drycc"
 
     api.patch(f"/v2/apps/{app}", {"workspace": target_workspace})
@@ -730,7 +730,7 @@ def assert_archived_deployment_if_present(app, replicas):
         return
     assert deployment["spec"]["replicas"] == 0, deployment
     annotations = deployment["metadata"].get("annotations", {})
-    restore = json.loads(annotations["drycc.cc/archive"])
+    restore = json.loads(annotations["drycc.dev/archive"])
     assert restore == {"spec": {"replicas": replicas}}, restore
 
 
@@ -743,7 +743,7 @@ def assert_archived_hpa_if_present(app):
     scale_up = hpa["spec"].get("behavior", {}).get("scaleUp", {})
     assert scale_up.get("selectPolicy") == "Disabled", hpa
     annotations = hpa["metadata"].get("annotations", {})
-    restore = json.loads(annotations["drycc.cc/archive"])
+    restore = json.loads(annotations["drycc.dev/archive"])
     behavior = restore.get("spec", {}).get("behavior", {})
     assert "scaleUp" in behavior, restore
     assert behavior["scaleUp"] is None or isinstance(behavior["scaleUp"], dict), restore
@@ -798,7 +798,7 @@ def addons():
         assert created["kind"] == "Generic"
         assert "resource_plural" not in created
         xr = kubectl_json("generics", addon, app)
-        assert xr["apiVersion"] == "addons.drycc.cc/v1"
+        assert xr["apiVersion"] == "addons.drycc.dev/v1"
         assert xr["kind"] == "Generic"
         assert xr["metadata"]["name"] == addon
         assert xr["metadata"]["namespace"] == app
@@ -958,10 +958,10 @@ def reconcile():
         "--type=merge", "-p", json.dumps({
             "metadata": {
                 "annotations": {
-                    "drycc.cc/archive": archive,
-                    "e2e.drycc.cc/preserved": "annotation",
+                    "drycc.dev/archive": archive,
+                    "e2e.drycc.dev/preserved": "annotation",
                 },
-                "labels": {"e2e.drycc.cc/preserved": "label"},
+                "labels": {"e2e.drycc.dev/preserved": "label"},
             },
             "spec": {"maxReplicas": 5, "behavior": behavior},
         }))
@@ -969,15 +969,15 @@ def reconcile():
     hpa = wait_hpa(app, "web", 1, 3, timeout=180)
     assert hpa["apiVersion"] == "autoscaling/v2"
     assert hpa["spec"]["behavior"] == behavior
-    assert hpa["metadata"]["annotations"]["drycc.cc/archive"] == archive
-    assert hpa["metadata"]["annotations"]["e2e.drycc.cc/preserved"] == "annotation"
-    assert hpa["metadata"]["labels"]["e2e.drycc.cc/preserved"] == "label"
+    assert hpa["metadata"]["annotations"]["drycc.dev/archive"] == archive
+    assert hpa["metadata"]["annotations"]["e2e.drycc.dev/preserved"] == "annotation"
+    assert hpa["metadata"]["labels"]["e2e.drycc.dev/preserved"] == "label"
 
     # Remove synthetic archive state before exercising the real archive lifecycle.
     run_kubectl(
         "-n", app, "patch", "horizontalpodautoscalers.v2.autoscaling", f"{app}-web",
         "--type=merge", "-p", json.dumps({
-            "metadata": {"annotations": {"drycc.cc/archive": None}},
+            "metadata": {"annotations": {"drycc.dev/archive": None}},
             "spec": {"behavior": None},
         }))
 
@@ -1005,7 +1005,7 @@ def reconcile():
 
     api.post(f"/v2/apps/{app}/archive")
     archived_hpa = kubectl_json("hpa", f"{app}-web", app)
-    assert "drycc.cc/archive" in archived_hpa["metadata"]["annotations"]
+    assert "drycc.dev/archive" in archived_hpa["metadata"]["annotations"]
     run_kubectl("-n", app, "delete", "deployment", f"{app}-web")
     run_manage_command("load_db_state_to_k8s")
     assert_resource_absent("deployment", f"{app}-web", app)
@@ -1060,9 +1060,9 @@ def namespace_cleanup():
 
         for name in (orphan, no_managed_by, mismatched):
             run_kubectl("label", "namespace", name, "heritage=drycc")
-        run_kubectl("label", "namespace", orphan, f"drycc.cc/app={orphan}")
-        run_kubectl("label", "namespace", no_managed_by, f"drycc.cc/app={no_managed_by}")
-        run_kubectl("label", "namespace", mismatched, "drycc.cc/app=e2e-other-owner")
+        run_kubectl("label", "namespace", orphan, f"drycc.dev/app={orphan}")
+        run_kubectl("label", "namespace", no_managed_by, f"drycc.dev/app={no_managed_by}")
+        run_kubectl("label", "namespace", mismatched, "drycc.dev/app=e2e-other-owner")
         run_kubectl(
             "annotate", "namespace", orphan, "app.kubernetes.io/managed-by=drycc")
         run_kubectl(

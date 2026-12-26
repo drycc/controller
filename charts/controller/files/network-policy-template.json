@@ -3,7 +3,7 @@
         "podSelector": {
             "matchExpressions": [
                 {
-                    "key": "drycc.cc/workspace",
+                    "key": "drycc.dev/workspace",
                     "operator": "Exists"
                 }
             ]
@@ -17,7 +17,7 @@
                     {
                         "namespaceSelector": {
                             "matchLabels": {
-                                "drycc.cc/workspace": "{{workspace}}"
+                                "drycc.dev/workspace": "{{workspace}}"
                             }
                         }
                     }
