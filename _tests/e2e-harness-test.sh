@@ -85,7 +85,7 @@ EOF
 cat > "$workdir/addon-api-provisioning.sh" <<'EOF'
 set -Eeuo pipefail
 mkdir -p "$E2E_TMP"
-expected_commit=e7a979f7c756113f3c901aeafba87ec51a16f23f
+expected_commit=27054e27a38df986a09020f083db4260c9976daa
 expected_repository="$REPO_ROOT/_tests/fixtures/addon-api-e7a979f7.bundle"
 unset E2E_ADDON_API_REPOSITORY E2E_ADDON_API_COMMIT E2E_ADDON_API_CHART
 

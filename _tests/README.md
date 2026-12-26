@@ -164,7 +164,7 @@ environment and need no additional variables.
 | `E2E_UPGRADE_CHART` | current chart | Target chart for the `upgrade-job` scenario |
 | `E2E_ADDON_API_CHART` | `../api/charts/api` | Shared Addon API chart used by the `addons` scenario |
 | `E2E_ADDON_API_REPOSITORY` | `_tests/fixtures/addon-api-e7a979f7.bundle` | API git bundle cloned by `_tests/with-addon-api.sh` |
-| `E2E_ADDON_API_COMMIT` | `e7a979f7c756113f3c901aeafba87ec51a16f23f` | Exact detached API commit required by `_tests/with-addon-api.sh` |
+| `E2E_ADDON_API_COMMIT` | `27054e27a38df986a09020f083db4260c9976daa` | Exact detached API commit required by `_tests/with-addon-api.sh` |
 | `E2E_HELM_TIMEOUT` | `600s` | Helm install/upgrade/rollback wait timeout |
 | `E2E_ISSUER_MODE` | `acme` | Per-app issuer mode for issuer-mode scenarios |
 | `DEV_REGISTRY` | set by Woodpecker secret (no default) | Registry for the built image |

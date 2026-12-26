@@ -9,7 +9,7 @@ fi
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repository=${E2E_ADDON_API_REPOSITORY:-$script_dir/fixtures/addon-api-e7a979f7.bundle}
-commit=${E2E_ADDON_API_COMMIT:-e7a979f7c756113f3c901aeafba87ec51a16f23f}
+commit=${E2E_ADDON_API_COMMIT:-27054e27a38df986a09020f083db4260c9976daa}
 checkout=$(mktemp -d "${TMPDIR:-/tmp}/drycc-addon-api.XXXXXX")
 trap 'rm -rf "$checkout"' EXIT
 
